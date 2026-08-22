@@ -1,8 +1,48 @@
 # Changelog
 
-All notable changes to H5Col are recorded here. The format follows
+All notable changes to h5col are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- **A filter reports whether it can run here.** `Filter.available` says whether
+  the plugin implementing it is registered with the HDF5 library, and
+  `Filter.can_encode` / `Filter.can_decode` say whether that plugin was built
+  able to write and to read. A column that declares a missing plugin as a
+  mandatory filter is now refused when it is created, with a message naming the
+  plugin, rather than later when storing data. Marking the filter optional
+  still works as HDF5 skips a filter it cannot apply and writes the column
+  without it.
+
+### Changed
+
+- **Every column is created the same way.** Fixed-length string columns used to
+  be built through h5py's high-level dataset API, which holds one compressor,
+  puts the filters in an order of its own choosing, and drops per-filter
+  optional flags. They now go through the dataset-creation property list like
+  every other column, so a string column keeps the pipeline it was given.
+
+- **`FilterPipeline.to_h5py_kwargs()` is deprecated** and will be removed in a
+  later release. Nothing in h5col creates datasets through h5py's filter
+  keywords any more. Code calling h5py's `create_dataset` directly can keep
+  using it for now. `FilterPipeline.apply()` is the replacement.
+
+### Fixed
+
+- **A string column's fill value is stored correctly.** h5py's low-level
+  `set_fill_value` builds its HDF5 type from the NumPy dtype and hands the
+  buffer over unconverted, so a fixed-length string fill went into the file as
+  a pointer rather than as characters — silently, with no error. The value is
+  now converted the way h5py's own high-level path converts it. (h5py pull
+  request 2964 fixes the underlying bug.)
+
+- **An oversized fill value is refused instead of truncated.** A fill wider
+  than its column used to be quietly cut down to fit, so `b"WAY_TOO_LONG_VALUE"`
+  became `b"WAY_TOO_"`. It now raises `OversizedStringError`, as an oversized
+  row value already did.
 
 ## [0.4.0] - 2026-08-15
 

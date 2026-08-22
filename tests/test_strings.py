@@ -5,6 +5,7 @@ from __future__ import annotations
 import h5py
 import numpy as np
 import pytest
+from h5py import h5p
 
 from h5col import ColumnSpec, Table
 from h5col.exceptions import OversizedStringError, SchemaError
@@ -185,3 +186,82 @@ def test_categorical_numeric_labels_stay_object(h5file: h5py.File) -> None:
     out = t["n"].read()
     assert out.dtype == np.dtype(object)
     assert out.tolist() == [10, None, 20]
+
+
+# -- fill values on the low-level creation path ----------------------------- #
+@pytest.mark.parametrize(
+    ("encoding", "nbytes", "fill"),
+    [
+        ("ascii", 8, b"MISSING!"),
+        ("ascii", 8, "MISSING!"),
+        ("utf-8", 12, "mångd"),
+        ("utf-8", 12, "mångd".encode()),
+    ],
+)
+def test_string_fill_survives_creation(
+    h5file: h5py.File, encoding: str, nbytes: int, fill: object
+) -> None:
+    # h5py's low-level set_fill_value stores a |S value as a pointer rather
+    # than as characters, so the fill goes in as a variable-length string and
+    # HDF5 converts it. Whatever the caller passed has to come back out.
+    text = FixedString(nbytes, encoding=encoding)
+    t = Table.create(
+        h5file.create_group("t"),
+        [ColumnSpec(name="s", dtype=text.dtype, fill_value=fill)],
+    )
+    ds = t["s"].dataset
+    expected = fill if isinstance(fill, bytes) else fill.encode(encoding)
+    assert ds.fillvalue == expected
+    assert ds.id.get_create_plist().fill_value_defined() == 2  # user-defined
+    # An unwritten row reads back as the fill, decoded through the column.
+    ds.resize((3,))
+    t.group.attrs["NROWS"] = np.int64(3)
+    assert t["s"].read(masked=False)[2] == expected.decode(encoding)
+
+
+def test_oversized_string_fill_is_refused(h5file: h5py.File) -> None:
+    # HDF5 would truncate it to fit without saying so.
+    with pytest.raises(OversizedStringError):
+        Table.create(
+            h5file.create_group("t"),
+            [ColumnSpec(name="s", dtype=FixedString(4).dtype, fill_value=b"too wide")],
+        )
+
+
+def test_plain_numpy_string_fill_is_still_stored_wrongly_by_h5py() -> None:
+    # Pins the h5py bug the conversion above works around, so that its fix
+    # (h5py PR 2964) is noticed here rather than going unremarked: when this
+    # assertion starts failing, drop `_fill_array`'s string branch.
+    dcpl = h5p.create(h5p.DATASET_CREATE)
+    dcpl.set_fill_value(np.array(b"MISSING!", dtype="S8"))
+    stored = np.zeros((), dtype="S8")
+    dcpl.get_fill_value(stored)
+    assert stored[()] != b"MISSING!"
+
+
+def test_string_column_matches_the_old_high_level_layout(h5file: h5py.File) -> None:
+    # The properties h5py's create_dataset used to set on H5Col's behalf are
+    # now H5Col's to set. Anything that drifts changes the file for readers.
+    text = FixedString(8, encoding="ascii")
+    t = Table.create(
+        h5file.create_group("t"),
+        [ColumnSpec(name="s", dtype=text.dtype, fill_value=b"MISSING!", chunks=64)],
+    )
+    h5file.create_dataset(
+        "reference",
+        shape=(0,),
+        maxshape=(None,),
+        chunks=(64,),
+        dtype=text.dtype,
+        fillvalue=b"MISSING!",
+    )
+    # Both looked up by name, so both are read back from the file. A property
+    # list taken straight off a freshly created dataset still holds what it was
+    # created with, which is not what a later reader sees.
+    ours = t["s"].dataset.id.get_create_plist()
+    theirs = h5file["reference"].id.get_create_plist()
+    assert t["s"].dataset.fillvalue == h5file["reference"].fillvalue
+    assert ours.fill_value_defined() == theirs.fill_value_defined()
+    assert ours.get_chunk() == theirs.get_chunk()
+    assert ours.get_alloc_time() == theirs.get_alloc_time()
+    assert ours.get_fill_time() == theirs.get_fill_time()

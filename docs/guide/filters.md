@@ -8,10 +8,9 @@ data deserves.
 
 ## Filter pipelines
 
-A {class}`~h5col.FilterPipeline` is an ordered list of filters, mirroring
-HDF5's own chunk filter pipeline: on write, each chunk passes through the
-filters in order; on read, HDF5 reverses them transparently. Three filters
-every HDF5 installation understands are built in:
+A {class}`~h5col.FilterPipeline` is an ordered list of filter plugins,
+representing an HDF5 dataset's own chunk filter pipeline. On write, each chunk
+passes through the plugins in order; on read, HDF5 reverses them transparently.
 
 ```python
 from h5col import ColumnSpec, Deflate, FilterPipeline, Fletcher32, Shuffle
@@ -30,20 +29,28 @@ which typically improves compression ratio of numeric data.
 detected at read time. If using it, place it in the pipeline alongside the
 others (recommendation is to be the last).
 
-The pattern `Shuffle()` then `Deflate(...)` — or shuffle then any
-general-purpose compressor — is the sensible default for numeric columns.
+The pattern `Shuffle()` then `Deflate(...)`, or shuffle then any
+general-purpose compressor, is the sensible default for numeric columns.
 
-One nuance about ordering: the declared order (and any per-filter `optional`
-flag) is honored exactly on numeric and boolean columns, which are created
-through HDF5's low-level property-list path. Fixed-length string columns go
-through h5py's high-level API instead, which normalizes the pipeline to
-shuffle → compressor → checksum, supports one compressor stage, and ignores
-per-filter optional flags. For the usual shuffle-then-compress pipelines the
-two paths agree.
+Ordering is yours to decide. Every column, whatever its datatype, is created
+through HDF5's dataset-creation property list, so a pipeline is stored exactly
+as written: the filter plugins stay in the order you gave them, each keeps its
+`optional` flag, and a pipeline may hold up to 32 plugins.
+
+H5col does not rearrange a pipeline or check that its order makes sense. Some
+filters do have a natural place — a bit-rounding filter belongs before a
+shuffle, and a shuffle before a compressor, because each prepares the bytes the
+next one works on. Which order is right depends on the filter and on the
+data, so the decision is yours.
+
+A filter can only be applied by the plugin that implements it, and a plugin has
+to be installed to run. If a column declares a filter whose plugin is missing
+here, creating it fails with a message naming the plugin. Marking that filter
+`optional` instead tells HDF5 to skip it and write the column without it.
 
 ## The wider filter ecosystem
 
-HDF5 filters are registered plugins, and the
+HDF5 filters are available via registered filter plugins, and the
 [hdf5plugin](https://pypi.org/project/hdf5plugin/) package (a regular
 dependency of `h5col`) provides the widely used modern ones. Its filter
 objects drop straight into a pipeline:
@@ -67,11 +74,10 @@ with {class}`~h5col.Filter`:
 Filter(plugin_id=32015, cd_values=(5,), name="zstd")
 ```
 
-The built-in shuffle, DEFLATE, and Fletcher-32 are part of every HDF5 build, but
-chunks written with a plugin filter need that plugin present at read time too.
+Chunks written with a plugin filter need that plugin present at read time too.
 Within Python this is handled by importing `h5col` which imports `hdf5plugin`.
 Readers outside Python need the corresponding [HDF5 plugin
-binaries](https://github.com/HDFGroup/hdf5_plugins). Choose plugin filters with
+binaries](https://github.com/HDFGroup/hdf5_plugins). Choose filter plugins with
 your consumers in mind.
 
 ## Chunking
@@ -80,20 +86,19 @@ Chunks are the unit of I/O, of filtering, and of
 [chunk-level index pruning](indexes.md). Every column accepts a `chunks=`
 row count in its spec.
 
-When `chunks` is omitted, this implementation picks a chunk size aimed at
-large tables: a few mebibytes per chunk (2–8 MiB, scaled to the dataset
-chunk cache), so scans stream efficiently and the chunk B-tree stays small.
-Two situations call for an explicit value:
+When `chunks` is omitted, this implementation picks a chunk size aimed at large
+tables: a few mebibytes per chunk (2–8 MiB, scaled to the dataset chunk cache),
+so scans stream efficiently. Two situations call for an explicit value:
 
-- Small tables. A small dimension table with an auto-sized, million-element
-  chunk allocates the whole chunk on disk regardless — a 265-row lookup
-  table can cost megabytes. Set `chunks` near the expected row count; in the
-  {doc}`taxi example <../notebooks/06_nyc_taxi>`, doing so on the zones
-  table shrank the file from about 5.6 MB to 1.4 MB by releasing the
-  over-allocated chunk space.
+- Small tables. A small table with an auto-sized, million-element
+  chunk allocates the whole chunk on disk regardless — a 265-row lookup table
+  can cost megabytes. Set `chunks` near the expected row count. In the
+  {doc}`taxi example <../notebooks/06_nyc_taxi>`, doing so on the zones table
+  shrank the file from about 5.6 MB to 1.4 MB by releasing the over-allocated
+  chunk space.
 - Selective queries over big columns. A `CHUNK_MINMAX` index prunes whole
-  chunks, so its resolution is the chunk size; the taxi trips table chunks
-  its columns at 4,096 rows partly to make that pruning effective.
+  chunks, so its resolution is the chunk size; the taxi trips table chunks its
+  columns at 4,096 rows partly to make that pruning effective.
 
 ## Seeing what storage decisions cost
 
