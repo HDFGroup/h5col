@@ -24,7 +24,6 @@ from h5col._hdf5 import write_utf8_attr
 from h5col.exceptions import (
     ConformanceError,
     FillValueError,
-    FilterError,
     OversizedStringError,
     ReservedNameError,
     SchemaError,
@@ -236,19 +235,32 @@ def test_failed_create_leaves_no_table_and_allows_retry(h5file: h5py.File) -> No
 
 def test_failed_create_rolls_back_partial_writes(h5file: h5py.File) -> None:
     g = h5file.create_group("t")
-    # A string column with two compressors fails during creation (after the
-    # first column and the CLASS marker were written) -> everything rolls back.
-    two_compressors = FilterPipeline([hdf5plugin.Zstd(clevel=5), hdf5plugin.LZ4()])
-    with pytest.raises(FilterError):
+    # A fill value wider than its column fails during creation (after the first
+    # column and the CLASS marker were written) -> everything rolls back.
+    with pytest.raises(OversizedStringError):
         Table.create(
             g,
             [
                 ColumnSpec(name="a", dtype="i4"),
-                ColumnSpec(name="s", dtype=FixedString(4), filters=two_compressors),
+                ColumnSpec(name="s", dtype=FixedString(4), fill_value=b"far too wide"),
             ],
         )
     assert not Table.is_table_group(g)
     assert list(g.keys()) == []
+
+
+def test_string_column_keeps_its_whole_filter_pipeline(h5file: h5py.File) -> None:
+    # Fixed-length string columns are created the same way as every other
+    # column, so a pipeline is stored as declared: in order, with as many
+    # filters as it holds, including more than one compressor.
+    pipeline = FilterPipeline([Shuffle(), hdf5plugin.Zstd(clevel=5), hdf5plugin.LZ4()])
+    t = Table.create(
+        h5file.create_group("t"),
+        [ColumnSpec(name="s", dtype=FixedString(8), filters=pipeline)],
+    )
+    dcpl = t["s"].dataset.id.get_create_plist()
+    stored = [dcpl.get_filter(i)[0] for i in range(dcpl.get_nfilters())]
+    assert stored == [f.plugin_id for f in pipeline]
 
 
 def test_column_without_user_fill_reports_no_missing(h5file: h5py.File) -> None:

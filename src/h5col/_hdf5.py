@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+import h5py
 import numpy as np
 from h5py import h5d, h5p, h5s, h5t
 
@@ -89,6 +90,39 @@ def default_chunk_len(
     return max(1, target_chunk_bytes(group, default_chunk_bytes) // itemsize)
 
 
+def _fill_array(fill_value: Any, dtype: Any) -> np.ndarray:
+    """The fill value in the form HDF5 stores into a *dtype* dataset correctly.
+
+    Most datatypes take the value as-is. A fixed-length string has to be handed
+    over as a *variable*-length string and left for HDF5 to convert when the
+    dataset is created, which is what h5py's own high-level creation path does.
+    Passing a ``|S`` value straight to ``set_fill_value`` looks like it works
+    and does not: h5py builds the HDF5 type from the NumPy dtype and passes the
+    buffer through unconverted, so what lands in the file is a pointer rather
+    than the characters. h5py pull request 2964 fixes that. This conversion can
+    go once H5Col's oldest supported h5py carries the fix.
+
+    Parameters
+    ----------
+    fill_value:
+        The value marking a missing row. A string column's fill is encoded with
+        the column's own encoding and measured against its byte budget.
+    dtype:
+        The column's datatype, which the value has to be storable as.
+
+    Raises
+    ------
+    OversizedStringError
+        If a string column's fill value does not fit the column's width. HDF5
+        would otherwise truncate it to fit without saying so.
+    """
+    if FixedString.is_fixed_string(dtype):
+        text = FixedString.from_dtype(dtype)
+        raw = text.encode_scalar(fill_value)
+        return np.array(raw, dtype=h5py.string_dtype(encoding=text.encoding))
+    return np.asarray(fill_value, dtype=dtype)
+
+
 def create_column_dataset(
     group: Any,
     name: str,
@@ -105,12 +139,11 @@ def create_column_dataset(
     ``fill_value=None`` means no user-defined fill (used for boolean columns,
     which H5Col forbids from declaring one).
 
-    Numeric and boolean columns are built through the low-level dataset-creation
-    property list, which preserves the filter pipeline's exact order and each
-    filter's optional flag. Fixed-length string columns go through h5py's
-    high-level API instead, because its low-level ``set_fill_value`` is broken
-    for strings; that path (via :meth:`FilterPipeline.to_h5py_kwargs`) cannot
-    express an arbitrary filter order or optional flags.
+    Every column, whatever its datatype, is built through the low-level
+    dataset-creation property list. That is what lets a column keep the filter
+    pipeline it was given: the filters stay in the declared order, each one
+    keeps its optional flag, and there is no limit on how many of them a
+    pipeline may hold.
 
     Parameters
     ----------
@@ -133,6 +166,11 @@ def create_column_dataset(
     default_chunk_bytes:
         An explicit byte target for one chunk, used only when *chunks* is
         None.
+
+    Raises
+    ------
+    OversizedStringError
+        If a string column's fill value is wider than the column.
     """
     chunk: tuple[int, ...]
     if chunks is None:
@@ -142,25 +180,10 @@ def create_column_dataset(
     else:
         chunk = tuple(int(c) for c in chunks)
 
-    if FixedString.is_fixed_string(dtype):
-        kwargs: dict[str, Any] = {}
-        if filters is not None:
-            kwargs.update(filters.to_h5py_kwargs())
-        if fill_value is not None:
-            kwargs["fillvalue"] = fill_value
-        return group.create_dataset(
-            name,
-            shape=(initial_len,),
-            maxshape=(None,),
-            chunks=chunk,
-            dtype=dtype,
-            **kwargs,
-        )
-
     dcpl = h5p.create(h5p.DATASET_CREATE)
     dcpl.set_chunk(chunk)
     if fill_value is not None:
-        dcpl.set_fill_value(np.asarray(fill_value, dtype=dtype))
+        dcpl.set_fill_value(_fill_array(fill_value, dtype))
     if filters is not None:
         filters.apply(dcpl)  # preserves declared order + per-filter optional flags
     space = h5s.create_simple((initial_len,), (h5s.UNLIMITED,))
