@@ -60,22 +60,35 @@ def test_pipeline_rejects_bad_entry() -> None:
         FilterPipeline([object()])
 
 
+# to_h5py_kwargs is deprecated; these still check what it maps, quietly.
+pytestmark_deprecated = pytest.mark.filterwarnings("ignore::DeprecationWarning")
+
+
+def test_to_h5py_kwargs_warns_that_it_is_deprecated() -> None:
+    with pytest.warns(DeprecationWarning, match="to_h5py_kwargs"):
+        FilterPipeline([Deflate(4)]).to_h5py_kwargs()
+
+
+@pytestmark_deprecated
 def test_to_h5py_kwargs_shuffle_and_compressor() -> None:
     kw = FilterPipeline([Shuffle(), hdf5plugin.Zstd(clevel=5)]).to_h5py_kwargs()
     assert kw == {"shuffle": True, "compression": 32015, "compression_opts": (5,)}
 
 
+@pytestmark_deprecated
 def test_to_h5py_kwargs_deflate_uses_int_level() -> None:
     kw = FilterPipeline([Deflate(6)]).to_h5py_kwargs()
     assert kw == {"compression": "gzip", "compression_opts": 6}
 
 
+@pytestmark_deprecated
 def test_to_h5py_kwargs_rejects_two_compressors() -> None:
     pipe = FilterPipeline([hdf5plugin.Zstd(clevel=5), hdf5plugin.LZ4()])
     with pytest.raises(FilterError):
         pipe.to_h5py_kwargs()
 
 
+@pytestmark_deprecated
 def test_to_h5py_kwargs_fletcher32() -> None:
     kw = FilterPipeline([Fletcher32()]).to_h5py_kwargs()
     assert kw == {"fletcher32": True}
@@ -145,3 +158,55 @@ def test_plugin_compressed_column_reads_without_importing_hdf5plugin(
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == str(data.sum())
+
+
+# -- plugin availability on the write path ---------------------------------- #
+def test_available_filters_report_themselves_usable() -> None:
+    # Registered by importing hdf5plugin, which h5col does on import.
+    zstd = from_hdf5plugin(hdf5plugin.Zstd(clevel=5))
+    assert zstd.available
+    assert zstd.can_encode
+    assert zstd.can_decode
+    assert Deflate(4).available and Shuffle().can_encode
+
+
+def test_absent_plugin_reports_no_capability() -> None:
+    absent = Filter(32999, name="nonesuch")
+    assert not absent.available
+    # Asking HDF5 about an unregistered plugin raises; these answer instead.
+    assert not absent.can_encode
+    assert not absent.can_decode
+
+
+def test_mandatory_absent_plugin_is_refused_by_apply() -> None:
+    dcpl = h5p.create(h5p.DATASET_CREATE)
+    dcpl.set_chunk((10,))
+    with pytest.raises(FilterError, match="32999"):
+        FilterPipeline([Filter(32999, name="nonesuch")]).apply(dcpl)
+
+
+def test_optional_absent_plugin_is_written_anyway(h5file: h5py.File) -> None:
+    # HDF5 skips an optional filter it cannot run, so the column is written
+    # unfiltered by it — but the pipeline entry is still recorded.
+    absent = Filter(32999, cd_values=(1,), optional=True, name="nonesuch")
+    t = Table.create(
+        h5file.create_group("t"),
+        [ColumnSpec(name="x", dtype="i4", filters=FilterPipeline([absent]))],
+    )
+    t.append({"x": np.arange(100, dtype="i4")})
+    assert list(t.read()["x"][:3]) == [0, 1, 2]
+    plist = t["x"].dataset.id.get_create_plist()
+    assert [plist.get_filter(i)[0] for i in range(plist.get_nfilters())] == [32999]
+
+
+def test_mandatory_absent_plugin_is_refused_at_create(h5file: h5py.File) -> None:
+    spec = ColumnSpec(
+        name="x", dtype="i4", filters=FilterPipeline([Filter(32999, name="nonesuch")])
+    )
+    with pytest.raises(FilterError, match="not registered"):
+        Table.create(h5file.create_group("t"), [spec])
+
+
+def test_out_of_range_plugin_id_is_refused() -> None:
+    with pytest.raises(FilterError, match="0..65535"):
+        Filter(99999)

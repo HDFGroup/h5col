@@ -32,7 +32,7 @@ def _latest_release() -> str:
 
 
 def _check_version_directives() -> None:
-    """Fail the build on a ``versionadded``/``versionchanged`` typo.
+    """Fail the build on a ``versionadded``/``versionchanged``/``deprecated`` typo.
 
     Sphinx renders whatever version string it is given, so ``0.30`` for
     ``0.3.0`` would look perfectly normal on the page. Every version named in a
@@ -46,8 +46,12 @@ def _check_version_directives() -> None:
 
     bad: list[str] = []
     for path in sorted((_REPO / "src" / "h5col").glob("*.py")):
-        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            found = re.search(r"\.\.\s+version(?:added|changed)::\s*(\S+)", line)
+        for line_no, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), 1
+        ):
+            found = re.search(
+                r"\.\.\s+(?:version(?:added|changed)|deprecated)::\s*(\S+)", line
+            )
             if found and found.group(1) not in known:
                 bad.append(f"{path.name}:{line_no} names version {found.group(1)}")
     if bad:
@@ -96,7 +100,7 @@ def _first_section(lines: list[str]) -> int | None:
 
 
 def _check_version_directive_placement() -> None:
-    """Fail the build on a ``versionadded`` written below a numpydoc section.
+    """Fail the build on a version directive written below a numpydoc section.
 
     Napoleon rewrites ``Parameters`` and its siblings into a reST field list,
     taking everything indented beneath the heading with it. A directive placed
@@ -116,16 +120,20 @@ def _check_version_directive_placement() -> None:
             ):
                 continue
             doc = ast.get_docstring(node)
-            if doc is None or "version" not in doc:
+            if doc is None or not ("version" in doc or "deprecated" in doc):
                 continue
             lines = doc.splitlines()
             section = _first_section(lines)
             if section is None:
                 continue
             for i, line in enumerate(lines):
-                if i > section and re.search(r"\.\.\s+version(?:added|changed)::", line):
+                if i > section and re.search(
+                    r"\.\.\s+(?:version(?:added|changed)|deprecated)::", line
+                ):
                     owner = getattr(node, "name", "<module>")
-                    bad.append(f"{path.name}:{owner} — below its {lines[section].strip()}")
+                    bad.append(
+                        f"{path.name}:{owner} — below its {lines[section].strip()}"
+                    )
     if bad:
         raise RuntimeError(
             "version directives sit below a numpydoc section, where napoleon "

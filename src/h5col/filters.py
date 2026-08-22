@@ -10,6 +10,7 @@ directly and adapted transparently.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,6 +28,15 @@ FILTER_NBIT = int(h5z.FILTER_NBIT)
 FILTER_SCALEOFFSET = int(h5z.FILTER_SCALEOFFSET)
 
 _FLAG_OPTIONAL = int(h5z.FLAG_OPTIONAL)
+
+# The largest identifier HDF5 will accept for a filter plugin. Everything up to
+# 255 is reserved for the library's own filters; the rest is handed out by the
+# plugin registry.
+_FILTER_MAX = int(h5z.FILTER_MAX)
+
+# HDF5's filter-configuration bits, reported per registered plugin.
+_CONFIG_ENCODE = int(h5z.FILTER_CONFIG_ENCODE_ENABLED)
+_CONFIG_DECODE = int(h5z.FILTER_CONFIG_DECODE_ENABLED)
 
 
 @dataclass(frozen=True)
@@ -53,10 +63,73 @@ class Filter:
     optional: bool = False
     name: str = ""
 
+    def __post_init__(self) -> None:
+        """Refuse an identifier no filter plugin could have.
+
+        Asking HDF5 anything about an out-of-range identifier is an error, so
+        catching it here keeps every later question — is it available, can it
+        write — answerable.
+
+        Raises
+        ------
+        FilterError
+            If ``plugin_id`` falls outside the range HDF5 accepts.
+        """
+        if not 0 <= self.plugin_id <= _FILTER_MAX:
+            raise FilterError(
+                f"a filter plugin id must be in 0..{_FILTER_MAX}, got {self.plugin_id}"
+            )
+
     @property
     def flags(self) -> int:
         """The HDF5 filter flags for this entry."""
         return _FLAG_OPTIONAL if self.optional else 0
+
+    @property
+    def available(self) -> bool:
+        """Whether this plugin is registered with the HDF5 library right now.
+
+        A plugin has to be installed and loadable for its filter to run. One
+        that is not stays absent for this process only, so a column written
+        with it elsewhere is still perfectly good — it just cannot be filtered
+        or unfiltered here.
+
+        .. versionadded:: 0.5.0
+        """
+        return bool(h5z.filter_avail(self.plugin_id))
+
+    def _capability(self, bit: int) -> bool:
+        """Whether the library reports a capability bit for this plugin.
+
+        Parameters
+        ----------
+        bit:
+            One of HDF5's filter-configuration flags. An unregistered plugin
+            reports nothing at all — asking about it raises — so it answers
+            False here rather than propagating that.
+        """
+        if not self.available:
+            return False
+        return bool(h5z.get_filter_info(self.plugin_id) & bit)
+
+    @property
+    def can_encode(self) -> bool:
+        """Whether this filter can transform data on its way into a file.
+
+        A plugin may ship able to read what it wrote elsewhere but not to write
+        anything itself; szip is the one usually built that way.
+
+        .. versionadded:: 0.5.0
+        """
+        return self._capability(_CONFIG_ENCODE)
+
+    @property
+    def can_decode(self) -> bool:
+        """Whether this filter can restore data on its way out of a file.
+
+        .. versionadded:: 0.5.0
+        """
+        return self._capability(_CONFIG_DECODE)
 
 
 # --------------------------------------------------------------------------- #
@@ -125,6 +198,27 @@ def from_hdf5plugin(obj: Any) -> Filter:
     )
 
 
+def _cannot_write(f: Filter) -> str:
+    """Explain why *f* cannot filter data on the way into a file.
+
+    Parameters
+    ----------
+    f:
+        A filter whose plugin is either absent or present without an encoder.
+        The two call for different fixes, so they are worded differently.
+    """
+    label = f"{f.name!r} " if f.name else ""
+    reason = (
+        "is registered without an encoder"
+        if f.available
+        else "is not registered with the HDF5 library here"
+    )
+    return (
+        f"filter plugin {label}(id {f.plugin_id}) {reason}, so it cannot write. "
+        "Install the plugin, or mark the filter optional to have HDF5 skip it."
+    )
+
+
 def _coerce(obj: Any) -> Filter:
     """Return *obj* as a :class:`Filter`, adapting an ``hdf5plugin`` filter.
 
@@ -182,29 +276,59 @@ class FilterPipeline(Sequence[Filter]):
     def apply(self, dcpl: Any) -> None:
         """Add every filter, in order, to an HDF5 dataset-creation property list.
 
+        .. versionchanged:: 0.5.0
+           A mandatory filter that cannot write in this process is refused here,
+           rather than failing later inside HDF5 with a message that does not
+           say which filter or what to do about it.
+
         Parameters
         ----------
         dcpl:
             A dataset-creation property list, modified in place. Declaration
             order is pipeline order, so filters are added exactly as listed.
+
+        Raises
+        ------
+        FilterError
+            If a filter this process cannot run is mandatory. An optional one
+            is allowed through: HDF5 skips a filter it cannot apply, and the
+            data is written without it.
         """
         for f in self.filters:
+            if not f.optional and not f.can_encode:
+                raise FilterError(_cannot_write(f))
             dcpl.set_filter(f.plugin_id, f.flags, f.cd_values)
 
     def to_h5py_kwargs(self) -> dict[str, Any]:
         """Map the pipeline to h5py high-level ``create_dataset`` keyword arguments.
 
-        h5py's high-level dataset API is the only creation path that sets fill
-        values correctly for every dtype (its low-level ``set_fill_value`` is
-        broken for fixed-length strings), so column creation goes through it. The
-        builtin shuffle/fletcher32 filters map to their boolean keywords and the
-        single remaining compressor maps to ``compression`` / ``compression_opts``.
+        .. deprecated:: 0.5.0
+           H5Col builds every column from a dataset-creation property list, so
+           this is no longer part of writing a table. It stays for the moment
+           as a convenience for code calling h5py's ``create_dataset``
+           directly, and will be removed in a later release. Use :meth:`apply`
+           instead.
+
+        The builtin shuffle and fletcher32 filters map to their boolean
+        keywords, and the single remaining compressor maps to ``compression``
+        and ``compression_opts``.
+
+        What this mapping cannot express is a fair summary of why H5Col stopped
+        using it: h5py's keywords hold one compressor, in an order h5py chooses,
+        with flags h5py chooses. :meth:`apply` has none of those limits.
 
         Raises :class:`FilterError` if the pipeline needs more than one
         compressor filter, which the high-level API cannot express (combine them
         into a Blosc/Blosc2 meta-compressor, or drive the low-level DCPL via
         :meth:`apply`).
         """
+        warnings.warn(
+            "FilterPipeline.to_h5py_kwargs() is deprecated and will be removed "
+            "in a later release; use FilterPipeline.apply() on a "
+            "dataset-creation property list instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         kwargs: dict[str, Any] = {}
         compressors: list[Filter] = []
         for f in self.filters:
