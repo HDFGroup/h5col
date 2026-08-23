@@ -37,6 +37,8 @@ from .filters import (
     Fletcher32,
     Shuffle,
     from_hdf5plugin,
+    from_name,
+    plugin_name,
 )
 from .listcolumn import ListColumn
 from .missing import is_missing, recommended_fill, validate_fill_outside_range
@@ -105,6 +107,8 @@ __all__ = [
     "Shuffle",
     "Fletcher32",
     "from_hdf5plugin",
+    "from_name",
+    "plugin_name",
     # missing values
     "recommended_fill",
     "is_missing",

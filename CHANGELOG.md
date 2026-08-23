@@ -8,6 +8,24 @@ to follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **A column reports the filter plugin pipeline it was created with.**
+  `Column.filters` gives it as a `FilterPipeline`, and `ListColumn.filters`
+  gives one per dataset making up the column, keyed by path within its group.
+  `FilterPipeline.from_dataset(ds)` does the same for any h5py dataset, and
+  `FilterPipeline.from_dcpl(dcpl)` for a dataset-creation property list.
+
+  What comes back is what HDF5 stored, which is not always what was declared: a
+  plugin may add client data of its own while the dataset is created. A
+  `Shuffle()` declared with no parameters reads back as `shuffle(4)` on a 4-byte
+  column, because that is the element size the plugin recorded.
+
+- **Filter plugins can be named.** `from_name("zstd", 5)` builds a filter from
+  the canonical name kept by The HDF Group's filter plugin registry, `plugin_name(id)`
+  goes the other way, and a pipeline accepts bare names —
+  `FilterPipeline(["shuffle", "zstd"])` — for plugin defaults. Names are lower
+  case and matched exactly, as the registry specifies; an identifier the
+  registry does not name answers `plugin_<id>`.
+
 - **A filter reports whether it can run here.** `Filter.available` says whether
   the plugin implementing it is registered with the HDF5 library, and
   `Filter.can_encode` / `Filter.can_decode` say whether that plugin was built
@@ -24,6 +42,12 @@ to follow [Semantic Versioning](https://semver.org/).
   puts the filters in an order of its own choosing, and drops per-filter
   optional flags. They now go through the dataset-creation property list like
   every other column, so a string column keeps the pipeline it was given.
+
+- **A filter plugin prints its name and configuration data.** `repr(Deflate(4))`
+  is now `deflate(4)` and a pipeline is `<h5col.FilterPipeline shuffle(4) |
+  zstd(5)>`, rather than the generated dataclass forms naming every field.
+  Configuration data (`cd_values[]`) are printed whole and undecoded, the values
+  a plugin added to the ones it was given are not separated.
 
 - **`FilterPipeline.to_h5py_kwargs()` is deprecated** and will be removed in a
   later release. Nothing in h5col creates datasets through h5py's filter

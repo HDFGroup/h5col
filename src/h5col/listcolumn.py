@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
+import h5py
 import numpy as np
 import numpy.typing as npt
 
 from . import lists
 from ._hdf5 import read_str_attr, row_positions
 from .booleans import decode_bool
+from .filters import FilterPipeline
 from .reserved import (
     ATTR_DESCRIPTION,
     ATTR_UNITS,
@@ -132,6 +134,27 @@ class ListColumn:
     def description(self) -> str | None:
         """The list column's ``description`` attribute, or None when unset."""
         return read_str_attr(self._g, ATTR_DESCRIPTION)
+
+    @property
+    def filters(self) -> dict[str, FilterPipeline]:
+        """The filter pipeline of each dataset making up this column.
+
+        A list column is several datasets rather than one, so this answers with
+        a pipeline per dataset, keyed by the dataset's path within the column
+        group: ``OFFSETS``, ``VALUES``, ``MASK``, and for a column of strings
+        ``VALUES/OFFSETS`` and ``VALUES/CHARS``. A column of lists of lists
+        nests the same way.
+
+        .. versionadded:: 0.5.0
+        """
+        found: dict[str, FilterPipeline] = {}
+
+        def visit(name: str, obj: Any) -> None:
+            if isinstance(obj, h5py.Dataset):
+                found[name] = FilterPipeline.from_dataset(obj)
+
+        self._g.visititems(visit)
+        return found
 
     def read(self, *, masked: bool = True) -> list[Any]:
         """Read rows ``[0, NROWS)`` as a list of per-row lists (``None`` = null).

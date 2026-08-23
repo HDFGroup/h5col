@@ -16,9 +16,11 @@ from h5col import (
     FilterPipeline,
     LeafValuesSpec,
     ListColumnSpec,
+    Shuffle,
     Table,
     bool_dtype,
 )
+from h5col.filters import from_name
 from h5col.reserved import ATTR_NROWS
 from h5col.strings import FixedString
 
@@ -152,11 +154,33 @@ class TestValueObjectReprsUnchanged:
     def test_fixed_string(self) -> None:
         assert repr(FixedString(6)) == "FixedString(nbytes=6, encoding='utf-8')"
 
-    def test_filter_and_pipeline(self) -> None:
-        assert "Filter(" in repr(Deflate(4))
-        assert repr(Deflate(4)).startswith("Filter(")
-        assert "FilterPipeline(" in repr(FilterPipeline([Deflate(4)]))
-        assert repr(Filter(1, (4,))).startswith("Filter(")
-
     def test_spec(self) -> None:
         assert "ColumnSpec(" in repr(ColumnSpec(name="x", dtype="i8"))
+
+
+class TestFilterRepr:
+    """A filter prints as its name and client data, short enough to scan."""
+
+    def test_filter_names_its_plugin_and_client_data(self) -> None:
+        assert repr(Deflate(4)) == "deflate(4)"
+        assert repr(Shuffle()) == "shuffle"
+        assert repr(from_name("zstd", 5)) == "zstd(5)"
+
+    def test_unnamed_filter_falls_back_to_the_registry(self) -> None:
+        # A Filter built from an identifier alone still prints a name.
+        assert repr(Filter(32015, (5,))) == "zstd(5)"
+        assert repr(Filter(32999)) == "plugin_32999"
+
+    def test_client_data_is_printed_whole(self) -> None:
+        # Values a plugin added to the ones it was given are not separable, so
+        # nothing is decoded or hidden.
+        assert repr(Filter(32026, (1, 0, 4, 4000, 5, 1, 5), name="blosc2")) == (
+            "blosc2(1, 0, 4, 4000, 5, 1, 5)"
+        )
+
+    def test_pipeline_lists_its_filters_in_order(self) -> None:
+        pipe = FilterPipeline([Shuffle(), from_name("zstd", 5)])
+        assert repr(pipe) == "<h5col.FilterPipeline shuffle | zstd(5)>"
+
+    def test_empty_pipeline_says_so(self) -> None:
+        assert repr(FilterPipeline()) == "<h5col.FilterPipeline empty>"

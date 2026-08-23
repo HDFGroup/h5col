@@ -11,6 +11,7 @@ import numpy.typing as npt
 from . import arrow, categorical, indexes, missing
 from ._hdf5 import gather_rows, read_str_attr, row_positions
 from .booleans import decode_bool, is_bool_dtype
+from .filters import FilterPipeline
 from .reserved import (
     ATTR_CATEGORIES,
     ATTR_DESCRIPTION,
@@ -477,6 +478,17 @@ class Column:
             (the default) converts the whole column.
         """
         return arrow.column_array(self, rows)
+
+    @property
+    def filters(self) -> FilterPipeline:
+        """The filter pipeline this column's dataset was created with.
+
+        What HDF5 recorded, which is not always what was declared: a plugin may
+        add client data of its own while the dataset is created.
+
+        .. versionadded:: 0.5.0
+        """
+        return FilterPipeline.from_dataset(self._ds)
 
     @property
     def search_indexes(self) -> list[SearchIndex]:

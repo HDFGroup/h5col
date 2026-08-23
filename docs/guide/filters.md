@@ -48,6 +48,50 @@ to be installed to run. If a column declares a filter whose plugin is missing
 here, creating it fails with a message naming the plugin. Marking that filter
 `optional` instead tells HDF5 to skip it and write the column without it.
 
+## Naming a filter
+
+Every filter plugin has an identifier, and The HDF Group's plugin registry
+gives each one a canonical name. `h5col` knows those names, so a plugin can be
+asked for by name rather than by number:
+
+```python
+from h5col import from_name, plugin_name
+
+FilterPipeline([Shuffle(), from_name("zstd", 5)])
+
+FilterPipeline(["shuffle", "zstd"])   # names alone, plugin defaults
+
+plugin_name(32015)                    # 'zstd'
+```
+
+Names are lower case and matched exactly, as the registry specifies. One it
+does not know answers `plugin_<id>`, which is still something to print and to
+search for.
+
+## Reading a pipeline back
+
+{meth}`~h5col.Column.filters` gives the pipeline a column was created with:
+
+```python
+>>> table["temp_k"].filters
+<h5col.FilterPipeline shuffle(4) | deflate(6)>
+```
+
+A list column is several datasets rather than one, so its `filters` answers
+with a pipeline per dataset, keyed by path within the column group — `OFFSETS`,
+`VALUES`, `MASK`, and for strings `VALUES/OFFSETS` and `VALUES/CHARS`.
+
+{meth}`~h5col.FilterPipeline.from_dataset` does the same for any h5py dataset,
+whether or not it belongs to a H5Col table.
+
+One thing to expect: **reported plugin configuration is not always what was its
+input**. A plugin may add client data of its own while processing the dataset's
+creation properties. Shuffle records the size of the element it was applied to,
+so a `Shuffle()` declared with no parameters at all reads back as `shuffle(4)`
+on a 4-byte column. Blosc2 records the element size and the chunk's size in
+bytes. What is read back describes that one dataset, it is not a template for
+creating another.
+
 ## The wider filter ecosystem
 
 HDF5 filters are available via registered filter plugins, and the

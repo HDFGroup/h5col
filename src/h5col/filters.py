@@ -38,6 +38,75 @@ _FILTER_MAX = int(h5z.FILTER_MAX)
 _CONFIG_ENCODE = int(h5z.FILTER_CONFIG_ENCODE_ENABLED)
 _CONFIG_DECODE = int(h5z.FILTER_CONFIG_DECODE_ENABLED)
 
+#: Filter plugin names. Identifiers up to 255 are HDF5's own, so those names
+#: come from the library. The rest are the canonical names kept by The HDF
+#: Group's plugin registry, https://github.com/HDFGroup/hdf5_plugins/issues/255
+#: (read 2026-08-20; the list there is not necessarily complete here, and names
+#: it marks Proposed rather than Confirmed may still change). Update this table
+#: against the registry rather than against any one package: names in use
+#: elsewhere do differ, and the registry is what settles them.
+_PLUGIN_NAMES: dict[int, str] = {
+    1: "deflate",
+    2: "shuffle",
+    3: "fletcher32",
+    4: "szip",
+    5: "nbit",
+    6: "scaleoffset",
+    257: "hzip-silo",
+    258: "fpzip-silo",
+    305: "lzo",
+    307: "bzip2",
+    32000: "lzf",
+    32001: "blosc",
+    32002: "mafisc",
+    32003: "snappy",
+    32004: "lz4",
+    32005: "apax",
+    32006: "cbf",
+    32007: "jpeg-xr",
+    32008: "bitshuffle",
+    32009: "spdp",
+    32010: "lpc-rice",
+    32011: "ccsds-123",
+    32012: "jpeg-ls",
+    32013: "zfp",
+    32014: "fpzip",
+    32015: "zstd",
+    32016: "b3d",
+    32017: "sz",
+    32018: "fcidecomp",
+    32019: "jpeg",
+    32020: "vbz",
+    32021: "fapec",
+    32022: "bitgroom",
+    32023: "granular-bitround",
+    32024: "sz3",
+    32025: "delta-rice",
+    32026: "blosc2",
+    32027: "flac",
+    32028: "sperr",
+    32029: "terse-prolix",
+    32030: "ffmpeg",
+    32031: "jpeg2000",
+    32032: "bitround",
+}
+
+_PLUGIN_IDS: dict[str, int] = {name: pid for pid, name in _PLUGIN_NAMES.items()}
+
+
+def plugin_name(plugin_id: int) -> str:
+    """The canonical name of a filter plugin.
+
+    .. versionadded:: 0.5.0
+
+    Parameters
+    ----------
+    plugin_id:
+        A filter plugin identifier. One the registry does not name answers
+        ``"plugin_<id>"``, which is still something to print and to search for.
+    """
+    return _PLUGIN_NAMES.get(int(plugin_id), f"plugin_{int(plugin_id)}")
+
 
 @dataclass(frozen=True)
 class Filter:
@@ -79,6 +148,18 @@ class Filter:
             raise FilterError(
                 f"a filter plugin id must be in 0..{_FILTER_MAX}, got {self.plugin_id}"
             )
+
+    def __repr__(self) -> str:
+        """The filter as its name and ``cd_values[]`` data.
+
+        The generated dataclass form names every field and runs long, which
+        made a pipeline of three filters unreadable in a notebook. Client data
+        is printed whole and undecoded: a plugin adds values of its own to what
+        it was given, and which are which is not something to guess at.
+        """
+        args = ", ".join(str(v) for v in self.cd_values)
+        label = self.name or plugin_name(self.plugin_id)
+        return f"{label}({args})" if args else label
 
     @property
     def flags(self) -> int:
@@ -163,6 +244,41 @@ def Fletcher32() -> Filter:
     return Filter(FILTER_FLETCHER32, (), name="fletcher32")
 
 
+def from_name(name: str, *cd_values: int, optional: bool = False) -> Filter:
+    """A filter, named by the plugin that implements it.
+
+    .. versionadded:: 0.5.0
+
+    Parameters
+    ----------
+    name:
+        A canonical plugin name, such as ``"zstd"``. The registry treats these
+        names as case-sensitive and writes them in lower case, so they are
+        matched exactly here rather than folded.
+    cd_values:
+        Client data for the plugin, in order. Leave them out to let the plugin
+        choose its own defaults.
+    optional:
+        If True, HDF5 may skip the filter for a chunk it cannot process instead
+        of failing the write.
+
+    Raises
+    ------
+    FilterError
+        If *name* is not a plugin name the registry knows.
+    """
+    try:
+        plugin_id = _PLUGIN_IDS[name]
+    except KeyError:
+        raise FilterError(
+            f"{name!r} is not a known filter plugin name; names are lower case, "
+            "and h5col.filters.plugin_name() gives the one for an identifier"
+        ) from None
+    return Filter(
+        plugin_id, tuple(int(v) for v in cd_values), optional=optional, name=name
+    )
+
+
 def from_hdf5plugin(obj: Any) -> Filter:
     """Adapt an ``hdf5plugin`` filter instance to a :class:`Filter`.
 
@@ -225,14 +341,17 @@ def _coerce(obj: Any) -> Filter:
     Parameters
     ----------
     obj:
-        One pipeline entry. A :class:`Filter` is returned unchanged. An
-        ``hdf5plugin`` filter instance goes through :func:`from_hdf5plugin`;
-        it is recognized by having a ``filter_id`` attribute, or by being
-        mapping-like (having ``keys``) with a ``compression`` key. Anything
-        else raises :class:`FilterError`.
+        One pipeline entry. A :class:`Filter` is returned unchanged. A string
+        is a plugin name, taken as that filter with no client data, through
+        :func:`from_name`. An ``hdf5plugin`` filter instance goes through
+        :func:`from_hdf5plugin`; it is recognized by having a ``filter_id``
+        attribute, or by being mapping-like (having ``keys``) with a
+        ``compression`` key. Anything else raises :class:`FilterError`.
     """
     if isinstance(obj, Filter):
         return obj
+    if isinstance(obj, str):
+        return from_name(obj)
     # hdf5plugin filter instance (mapping-like with a filter id).
     if hasattr(obj, "filter_id") or (hasattr(obj, "keys") and "compression" in obj):
         return from_hdf5plugin(obj)
@@ -256,6 +375,65 @@ class FilterPipeline(Sequence[Filter]):
 
     def __init__(self, filters: Iterable[Any] = ()) -> None:
         object.__setattr__(self, "filters", tuple(_coerce(f) for f in filters))
+
+    def __repr__(self) -> str:
+        """The pipeline as its filters in order, ``shuffle(8) | zstd(5)``."""
+        if not self.filters:
+            return "<h5col.FilterPipeline empty>"
+        return "<h5col.FilterPipeline " + " | ".join(repr(f) for f in self) + ">"
+
+    @classmethod
+    def from_dcpl(cls, dcpl: Any) -> FilterPipeline:
+        """The pipeline recorded in a dataset-creation property list.
+
+        The counterpart to :meth:`apply`, though not its inverse. What comes
+        back is what HDF5 stored, which is not always what was handed over: a
+        plugin may add client data of its own while the dataset is being
+        created. Shuffle records the element size it was applied to, and Blosc2
+        records that plus the chunk's size in bytes. For the same reason the
+        result describes one particular dataset and is not a template for
+        creating another.
+
+        .. versionadded:: 0.5.0
+
+        Parameters
+        ----------
+        dcpl:
+            A dataset-creation property list, left unmodified. One with no
+            filters gives an empty pipeline.
+        """
+        found: list[Filter] = []
+        for i in range(dcpl.get_nfilters()):
+            plugin_id, flags, cd_values, stored = dcpl.get_filter(i)
+            if isinstance(stored, bytes):
+                # Written by whoever created the dataset, so not to be trusted
+                # to decode cleanly.
+                stored = stored.decode("utf-8", errors="replace")
+            found.append(
+                Filter(
+                    int(plugin_id),
+                    tuple(int(v) for v in cd_values),
+                    optional=bool(flags & _FLAG_OPTIONAL),
+                    name=_PLUGIN_NAMES.get(int(plugin_id))
+                    or stored
+                    or plugin_name(plugin_id),
+                )
+            )
+        return cls(found)
+
+    @classmethod
+    def from_dataset(cls, dataset: Any) -> FilterPipeline:
+        """The pipeline a dataset was created with.
+
+        .. versionadded:: 0.5.0
+
+        Parameters
+        ----------
+        dataset:
+            Any h5py dataset, not only a H5Col column. An unfiltered or
+            contiguous one gives an empty pipeline.
+        """
+        return cls.from_dcpl(dataset.id.get_create_plist())
 
     def __getitem__(self, index: Any) -> Any:
         """One filter by position, or a tuple of them for a slice.
