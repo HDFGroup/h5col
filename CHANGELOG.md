@@ -19,6 +19,18 @@ to follow [Semantic Versioning](https://semver.org/).
   `Shuffle()` declared with no parameters reads back as `shuffle(4)` on a 4-byte
   column, because that is the element size the plugin recorded.
 
+- **A column reports its bytes stored in the file.** `Column.storage` gives a
+  `Storage` holding the bytes the values would occupy unfiltered, the bytes
+  HDF5 wrote, and their ratio, e.g.: `<h5col.Storage 80.0 kB -> 30.6 kB (2.6x)>`.
+  `ListColumn.storage` adds up the datasets making up the column, and
+  `dataset_storage` / `group_storage` do the same for any h5py dataset or
+  group.
+
+  The ratio is `None`, printed as `—`, when there is nothing to divide. An empty
+  column and one left entirely at its fill value both leave HDF5 with no chunks
+  to allocate. Careful when invoking this report for a wide table in object
+  store unless the file is cloud optimized.
+
 - **Filter plugins can be named.** `from_name("zstd", 5)` builds a filter from
   the canonical name kept by The HDF Group's filter plugin registry, `plugin_name(id)`
   goes the other way, and a pipeline accepts bare names —

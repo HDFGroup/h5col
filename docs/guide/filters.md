@@ -146,16 +146,30 @@ so scans stream efficiently. Two situations call for an explicit value:
 
 ## Seeing what storage decisions cost
 
-Storage questions deserve measurements, and h5py exposes them directly.
-Logical versus stored bytes per column:
+Storage questions deserve measurements. {attr}`~h5col.Column.storage` gives the
+bytes a column's values would occupy unfiltered, the bytes actually used in the
+file, and what the filter pipeline bought:
 
 ```python
-for name in table.column_names:
-    ds = table[name].dataset
-    logical = ds.size * ds.dtype.itemsize
-    stored = ds.id.get_storage_size()
-    print(f"{name:24s} {logical / max(stored, 1):5.1f}x  {stored:>10,d} B stored")
+>>> table["fare_amount"].storage
+<h5col.Storage 200.0 kB -> 41.0 kB (4.9x)>
+
+>>> for name in table.column_names:
+...     print(f"{name:24s} {table[name].storage!r}")
 ```
+
+A list column is several datasets rather than one, and its `storage` adds them
+together. {func}`~h5col.dataset_storage` and {func}`~h5col.group_storage` do the
+same for any h5py dataset or group.
+
+`ratio` is `None`, and prints as `—`, when there is nothing to divide. An empty
+column and a column left entirely at its fill value both leave HDF5 with no
+chunks to allocate, and neither is infinite compression.
+
+Measuring the stored size means walking the chunk index. That is quick on a
+local file and a round trip or several on a remote one, so it is not something
+to ask for in a loop over a wide table held in object storage unless reading
+from a cloud optimized file.
 
 On the 25,000-row taxi sample, shuffle-plus-DEFLATE pipelines compress the
 trips table about 4.9× overall. Numbers like that are dataset-dependent —

@@ -14,7 +14,16 @@ from __future__ import annotations
 # hdf5plugin first. It is a required dependency, not an optional extra.
 import hdf5plugin as _hdf5plugin  # noqa: F401
 
-from . import indexes, lists, missing, opaque, ordering, references, reserved
+from . import (
+    indexes,
+    lists,
+    missing,
+    opaque,
+    ordering,
+    references,
+    reserved,
+    storage,
+)
 from .arrow import specs_from_arrow
 from .booleans import bool_dtype, decode_bool, encode_bool, is_bool_dtype
 from .column import Column
@@ -58,6 +67,7 @@ from .specs import (
     StringValuesSpec,
     TableSpec,
 )
+from .storage import Storage, dataset_storage, group_storage
 from .strings import FixedString, ascii_token_dtype
 from .table import Table
 
@@ -76,6 +86,7 @@ __all__ = [
     "ordering",
     "references",
     "reserved",
+    "storage",
     # exceptions
     "H5ColError",
     "ConformanceError",
@@ -87,6 +98,10 @@ __all__ = [
     "ObjectReferenceError",
     "StaleIndexError",
     "VersionError",
+    # storage
+    "Storage",
+    "dataset_storage",
+    "group_storage",
     # strings
     "FixedString",
     "ascii_token_dtype",

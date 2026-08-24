@@ -19,6 +19,7 @@ from .reserved import (
     ATTR_UNITS_VOCABULARY,
     MEMBER_MASK,
 )
+from .storage import Storage, group_storage
 
 if TYPE_CHECKING:
     from .table import Table
@@ -155,6 +156,14 @@ class ListColumn:
 
         self._g.visititems(visit)
         return found
+
+    @property
+    def storage(self) -> Storage:
+        """What this column costs in the file, its datasets added together.
+
+        .. versionadded:: 0.5.0
+        """
+        return group_storage(self._g)
 
     def read(self, *, masked: bool = True) -> list[Any]:
         """Read rows ``[0, NROWS)`` as a list of per-row lists (``None`` = null).

@@ -21,6 +21,7 @@ from .reserved import (
     ATTR_VALID_MIN,
 )
 from .searchindex import SearchIndex, wrap_index
+from .storage import Storage, dataset_storage
 from .strings import FixedString, decoded_string_dtype
 
 if TYPE_CHECKING:
@@ -489,6 +490,14 @@ class Column:
         .. versionadded:: 0.5.0
         """
         return FilterPipeline.from_dataset(self._ds)
+
+    @property
+    def storage(self) -> Storage:
+        """What this column costs in the file, before and after filtering.
+
+        .. versionadded:: 0.5.0
+        """
+        return dataset_storage(self._ds)
 
     @property
     def search_indexes(self) -> list[SearchIndex]:
