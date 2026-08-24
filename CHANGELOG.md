@@ -8,6 +8,22 @@ to follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`Table.info()` reports table content with optional full information
+  (storage, compression, metadata).** The result prints as an aligned block at a
+  prompt and renders interactive guide with disclosure triangles in a Jupyter
+  notebook. Both renderings draw on the same records, which stay reachable as
+  `TableInfo`, `ColumnInfo` and `IndexInfo` for anyone who wants to inspect the
+  information rather than just its pretty rendering.
+
+  By default it reads object headers only: no column values, no stored sizes.
+  `storage=True` adds the measurements, and `full=True` (includes
+  `storage=True`) replaces the summary with a labelled block per column.
+
+  It does not raise on a malformed file, since that is when content information
+  may be valuable. What column property is missing is reported as absent.
+  `Table` keeps its short `repr`, so a bare `table` shows the same one line in a
+  notebook as at a prompt.
+
 - **A column reports the filter plugin pipeline it was created with.**
   `Column.filters` gives it as a `FilterPipeline`, and `ListColumn.filters`
   gives one per dataset making up the column, keyed by path within its group.

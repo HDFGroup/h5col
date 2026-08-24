@@ -93,11 +93,25 @@ class Storage:
             return None
         return self.logical / self.stored
 
+    @property
+    def ratio_text(self) -> str:
+        """The ratio written for a report, or an em dash when there is none.
+
+        A ratio below 1, for an over-sized chunk, takes more room than its
+        values need, gets a second decimal because ``0.03x`` says something that
+        ``0.0x`` does not.
+
+        .. versionadded:: 0.5.0
+        """
+        if self.ratio is None:
+            return "—"
+        return f"{self.ratio:.1f}x" if self.ratio >= 1 else f"{self.ratio:.2f}x"
+
     def __repr__(self) -> str:
         """The sizes and the ratio, ``80.0 kB -> 30.6 kB (2.6x)``."""
-        ratio = f"{self.ratio:.1f}x" if self.ratio is not None else "—"
         return (
-            f"<h5col.Storage {_human(self.logical)} -> {_human(self.stored)} ({ratio})>"
+            f"<h5col.Storage {_human(self.logical)} -> "
+            f"{_human(self.stored)} ({self.ratio_text})>"
         )
 
 

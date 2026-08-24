@@ -16,6 +16,7 @@ import hdf5plugin as _hdf5plugin  # noqa: F401
 
 from . import (
     indexes,
+    info,
     lists,
     missing,
     opaque,
@@ -49,6 +50,7 @@ from .filters import (
     from_name,
     plugin_name,
 )
+from .info import ColumnInfo, IndexInfo, TableInfo
 from .listcolumn import ListColumn
 from .missing import is_missing, recommended_fill, validate_fill_outside_range
 from .opaque import is_opaque_dtype, opaque_fill_bytes
@@ -80,6 +82,7 @@ __all__ = [
     "__version__",
     # submodules
     "indexes",
+    "info",
     "lists",
     "missing",
     "opaque",
@@ -98,6 +101,10 @@ __all__ = [
     "ObjectReferenceError",
     "StaleIndexError",
     "VersionError",
+    # table report
+    "TableInfo",
+    "ColumnInfo",
+    "IndexInfo",
     # storage
     "Storage",
     "dataset_storage",

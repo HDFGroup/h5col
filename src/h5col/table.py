@@ -14,7 +14,7 @@ from typing import Any
 import h5py
 import numpy as np
 
-from . import arrow, categorical, indexes, lists, query, references
+from . import arrow, categorical, indexes, info, lists, query, references
 from ._hdf5 import (
     create_column_dataset,
     extend_to,
@@ -32,6 +32,7 @@ from ._hdf5 import (
 from .booleans import bool_dtype, is_bool_dtype
 from .column import Column
 from .exceptions import ConformanceError, SchemaError, VersionError
+from .info import TableInfo
 from .listcolumn import ListColumn
 from .missing import recommended_fill, validate_fill_outside_range
 from .reserved import (
@@ -1081,6 +1082,33 @@ class Table:
         return self.add_search_index(column, kind, name=name, description=description)
 
     # -- search indexes ------------------------------------------------------ #
+    def info(self, *, storage: bool = False, full: bool = False) -> TableInfo:
+        """Table content information, storage and compression details optional.
+
+        The result prints as an aligned block at a prompt and renders as a
+        collapsible view in a Jupyter notebook, and its records stay reachable
+        for anyone who wants the numbers rather than the picture.
+
+        Nothing here reads a column's values, and by default nothing measures
+        stored size or compression either, so even inspecting a large table
+        requires a handful of metadata reads.
+
+        .. versionadded:: 0.5.0
+
+        Parameters
+        ----------
+        storage:
+            Whether to measure what each column costs in the file. Off by
+            default because measuring walks every column's chunk index.
+        full:
+            Whether to report each column as a labelled block of everything
+            known about it: description, valid range, per-dataset sizes, etc.
+            This is the same detail a notebook shows behind a disclosure
+            triangle. What a column costs is part of everything, so this sets
+            ``storage=True`` as well.
+        """
+        return info.gather(self, storage=storage, full=full)
+
     @property
     def search_indexes(self) -> dict[str, SearchIndex]:
         """Every search-index dataset under ``SEARCH_INDEXES``, wrapped by kind."""
