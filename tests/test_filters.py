@@ -60,38 +60,17 @@ def test_pipeline_rejects_bad_entry() -> None:
         FilterPipeline([object()])
 
 
-# to_h5py_kwargs is deprecated; these still check what it maps, quietly.
-pytestmark_deprecated = pytest.mark.filterwarnings("ignore::DeprecationWarning")
-
-
-def test_to_h5py_kwargs_warns_that_it_is_deprecated() -> None:
-    with pytest.warns(DeprecationWarning, match="to_h5py_kwargs"):
-        FilterPipeline([Deflate(4)]).to_h5py_kwargs()
-
-
-@pytestmark_deprecated
-def test_to_h5py_kwargs_shuffle_and_compressor() -> None:
-    kw = FilterPipeline([Shuffle(), hdf5plugin.Zstd(clevel=5)]).to_h5py_kwargs()
-    assert kw == {"shuffle": True, "compression": 32015, "compression_opts": (5,)}
-
-
-@pytestmark_deprecated
-def test_to_h5py_kwargs_deflate_uses_int_level() -> None:
-    kw = FilterPipeline([Deflate(6)]).to_h5py_kwargs()
-    assert kw == {"compression": "gzip", "compression_opts": 6}
-
-
-@pytestmark_deprecated
-def test_to_h5py_kwargs_rejects_two_compressors() -> None:
+def test_two_compressors_in_one_pipeline(h5file: h5py.File) -> None:
+    # h5py's filter keywords held one compressor, which is part of why H5Col
+    # stopped using them. A property list holds as many as are declared.
     pipe = FilterPipeline([hdf5plugin.Zstd(clevel=5), hdf5plugin.LZ4()])
-    with pytest.raises(FilterError):
-        pipe.to_h5py_kwargs()
-
-
-@pytestmark_deprecated
-def test_to_h5py_kwargs_fletcher32() -> None:
-    kw = FilterPipeline([Fletcher32()]).to_h5py_kwargs()
-    assert kw == {"fletcher32": True}
+    t = Table.create(
+        h5file.create_group("t"),
+        [ColumnSpec(name="x", dtype="i4", filters=pipe, chunks=1000)],
+    )
+    t.append({"x": np.arange(5000, dtype="i4")})
+    assert list(t.read()["x"][:3]) == [0, 1, 2]
+    assert [f.plugin_id for f in t["x"].filters] == [32015, 32004]
 
 
 def test_pipeline_apply_roundtrip(h5file: h5py.File) -> None:

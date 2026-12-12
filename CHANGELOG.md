@@ -4,6 +4,17 @@ All notable changes to h5col are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Removed
+
+- **`FilterPipeline.to_h5py_kwargs()`**, deprecated in 0.5.0. It mapped a
+  pipeline onto h5py's `create_dataset` filter keywords, which hold one
+  compressor, in an order h5py chooses, with flags h5py chooses. Nothing in
+  h5col has gone that way since 0.5.0 built every column from a
+  dataset-creation property list. `FilterPipeline.apply()` is the replacement
+  and has none of those limits.
+
 ## [0.5.0] - 2026-08-24
 
 ### Added

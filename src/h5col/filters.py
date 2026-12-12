@@ -10,7 +10,6 @@ directly and adapted transparently.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -476,58 +475,3 @@ class FilterPipeline(Sequence[Filter]):
             if not f.optional and not f.can_encode:
                 raise FilterError(_cannot_write(f))
             dcpl.set_filter(f.plugin_id, f.flags, f.cd_values)
-
-    def to_h5py_kwargs(self) -> dict[str, Any]:
-        """Map the pipeline to h5py high-level ``create_dataset`` keyword arguments.
-
-        .. deprecated:: 0.5.0
-           H5Col builds every column from a dataset-creation property list, so
-           this is no longer part of writing a table. It stays for the moment
-           as a convenience for code calling h5py's ``create_dataset``
-           directly, and will be removed in a later release. Use :meth:`apply`
-           instead.
-
-        The builtin shuffle and fletcher32 filters map to their boolean
-        keywords, and the single remaining compressor maps to ``compression``
-        and ``compression_opts``.
-
-        What this mapping cannot express is a fair summary of why H5Col stopped
-        using it: h5py's keywords hold one compressor, in an order h5py chooses,
-        with flags h5py chooses. :meth:`apply` has none of those limits.
-
-        Raises :class:`FilterError` if the pipeline needs more than one
-        compressor filter, which the high-level API cannot express (combine them
-        into a Blosc/Blosc2 meta-compressor, or drive the low-level DCPL via
-        :meth:`apply`).
-        """
-        warnings.warn(
-            "FilterPipeline.to_h5py_kwargs() is deprecated and will be removed "
-            "in a later release; use FilterPipeline.apply() on a "
-            "dataset-creation property list instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        kwargs: dict[str, Any] = {}
-        compressors: list[Filter] = []
-        for f in self.filters:
-            if f.plugin_id == FILTER_SHUFFLE:
-                kwargs["shuffle"] = True
-            elif f.plugin_id == FILTER_FLETCHER32:
-                kwargs["fletcher32"] = True
-            else:
-                compressors.append(f)
-        if len(compressors) > 1:
-            names = [c.name or c.plugin_id for c in compressors]
-            raise FilterError(
-                "h5py's high-level dataset API supports only one compressor "
-                f"filter; this pipeline has {len(compressors)}: {names}"
-            )
-        if compressors:
-            c = compressors[0]
-            if c.plugin_id == FILTER_DEFLATE:
-                kwargs["compression"] = "gzip"  # h5py's spelling for deflate
-                kwargs["compression_opts"] = int(c.cd_values[0]) if c.cd_values else 4
-            else:
-                kwargs["compression"] = c.plugin_id
-                kwargs["compression_opts"] = c.cd_values or None
-        return kwargs
