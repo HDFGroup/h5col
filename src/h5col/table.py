@@ -14,7 +14,7 @@ from typing import Any
 import h5py
 import numpy as np
 
-from . import arrow, categorical, indexes, info, lists, query, references
+from . import arrow, categorical, indexes, info, layers, lists, query, references
 from ._hdf5 import (
     create_column_dataset,
     extend_to,
@@ -1082,6 +1082,19 @@ class Table:
         return self.add_search_index(column, kind, name=name, description=description)
 
     # -- search indexes ------------------------------------------------------ #
+    @property
+    def layered_heps(self) -> dict[str, str]:
+        """The specifications layered on H5Col that this table says it follows.
+
+        Keyed by prefix, valued by the revision the table claims, read from the
+        table group's marker attributes. Everything the file says is reported,
+        including specifications h5col knows nothing about. Being able to list
+        those without knowing them in advance is what the marker is for.
+
+        .. versionadded:: 0.6.0
+        """
+        return layers.marker_attributes(self._group)
+
     def info(self, *, storage: bool = False, full: bool = False) -> TableInfo:
         """Table content information, storage and compression details optional.
 
