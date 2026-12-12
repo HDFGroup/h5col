@@ -15,6 +15,7 @@ for the full history.
 :maxdepth: 1
 
 table
+inspecting
 specs
 types
 filters
@@ -84,6 +85,21 @@ Filters:
    h5col.Shuffle
    h5col.Fletcher32
    h5col.from_hdf5plugin
+   h5col.from_name
+   h5col.plugin_name
+```
+
+Inspecting a table:
+
+```{eval-rst}
+.. autosummary::
+
+   h5col.TableInfo
+   h5col.ColumnInfo
+   h5col.IndexInfo
+   h5col.Storage
+   h5col.dataset_storage
+   h5col.group_storage
 ```
 
 Missing values:
@@ -119,6 +135,6 @@ The query layer:
 ```
 
 The exception family is on its [own page](exceptions.md), and the low-level
-submodules (`h5col.indexes`, `h5col.lists`, `h5col.missing`,
-`h5col.ordering`, `h5col.references`, `h5col.reserved`) on
+submodules (`h5col.arrow`, `h5col.indexes`, `h5col.lists`, `h5col.missing`,
+`h5col.opaque`, `h5col.ordering`, `h5col.references`, `h5col.reserved`) on
 [theirs](modules.md).

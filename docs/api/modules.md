@@ -1,6 +1,6 @@
 # Low-level modules
 
-Seven submodules are exported as public, stable entry points below the
+Eight submodules are exported as public, stable entry points below the
 class-based API. They operate directly on h5py objects — most take a table
 group or a dataset rather than a {class}`~h5col.Table` — and exist for
 tools that need the convention's mechanics without the wrappers: validators,
