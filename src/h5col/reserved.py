@@ -8,6 +8,8 @@ never hard-codes a spelling, and provides validators for producer-chosen names.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from .exceptions import ReservedNameError, SchemaError
 
 # --------------------------------------------------------------------------- #
@@ -135,13 +137,33 @@ def is_valid_link_name(name: object) -> bool:
     )
 
 
-def validate_column_name(name: str) -> str:
+def _claimed_by(name: str, layered: Mapping[str, str] | None) -> str | None:
+    """The prefix of the layered specification reserving *name*, or None.
+
+    Parameters
+    ----------
+    name:
+        The name being checked.
+    layered:
+        Names a specification layered on H5Col reserves in the table group at
+        hand, each mapped to that specification's prefix, as
+        :func:`h5col.layers.reserved_names` reports them. None or empty means
+        the group follows no such specification, or none h5col knows about,
+        and only H5Col's own names are reserved there.
+    """
+    return None if not layered else layered.get(name)
+
+
+def validate_column_name(name: str, layered: Mapping[str, str] | None = None) -> str:
     """Validate a producer-chosen column name and return it unchanged.
 
     Parameters
     ----------
     name:
         The proposed column name.
+    layered:
+        Names reserved by the layered specifications the destination table
+        group follows, by claiming prefix (see :func:`_claimed_by`).
 
     Raises
     ------
@@ -149,7 +171,8 @@ def validate_column_name(name: str) -> str:
         If *name* is not a valid HDF5 link name.
     ReservedNameError
         If *name* collides with a H5Col reserved group, member, or attribute
-        name.
+        name, or with a name a layered specification reserves in this table
+        group.
     """
     if not is_valid_link_name(name):
         raise SchemaError(f"{name!r} is not a valid HDF5 link name for a column")
@@ -157,10 +180,18 @@ def validate_column_name(name: str) -> str:
         raise ReservedNameError(
             f"{name!r} is a H5Col reserved name and cannot be used as a column name"
         )
+    prefix = _claimed_by(name, layered)
+    if prefix is not None:
+        raise ReservedNameError(
+            f"{name!r} is reserved by the {prefix} specification, which this "
+            "table group follows, and cannot be used as a column name"
+        )
     return name
 
 
-def validate_index_dataset_name(name: str) -> str:
+def validate_index_dataset_name(
+    name: str, layered: Mapping[str, str] | None = None
+) -> str:
     """Validate a search-index dataset name and return it unchanged.
 
     Datasets in ``SEARCH_INDEXES`` may have any name — the spec assigns names
@@ -172,13 +203,17 @@ def validate_index_dataset_name(name: str) -> str:
     ----------
     name:
         The proposed index dataset name.
+    layered:
+        Names reserved by the layered specifications the table group follows,
+        by claiming prefix (see :func:`_claimed_by`).
 
     Raises
     ------
     SchemaError
         If *name* is not a valid single HDF5 link name.
     ReservedNameError
-        If *name* is a H5Col reserved name.
+        If *name* is a H5Col reserved name, or one a layered specification
+        reserves in this table group.
     """
     if not is_valid_link_name(name):
         raise SchemaError(
@@ -187,6 +222,12 @@ def validate_index_dataset_name(name: str) -> str:
     if name in _FORBIDDEN_COLUMN_NAMES:
         raise ReservedNameError(
             f"{name!r} is a H5Col reserved name and cannot name a search-index dataset"
+        )
+    prefix = _claimed_by(name, layered)
+    if prefix is not None:
+        raise ReservedNameError(
+            f"{name!r} is reserved by the {prefix} specification, which this "
+            "table group follows, and cannot name a search-index dataset"
         )
     return name
 
@@ -217,7 +258,11 @@ COLUMN_ANNOTATION_NAMES = frozenset(
 )
 
 
-def validate_attribute_names(attributes: dict[str, object] | None, column: str) -> None:
+def validate_attribute_names(
+    attributes: dict[str, object] | None,
+    column: str,
+    layered: Mapping[str, str] | None = None,
+) -> None:
     """Check that producer attribute names do not shadow H5Col's own.
 
     Parameters
@@ -226,13 +271,21 @@ def validate_attribute_names(attributes: dict[str, object] | None, column: str) 
         Extra attributes destined for a column, or None.
     column:
         The column's name, used only to make the error message specific.
+    layered:
+        Attribute names reserved by the layered specifications the table group
+        follows, by claiming prefix, as
+        :func:`h5col.layers.reserved_attribute_names` reports them. Only their
+        attribute names matter here: a group or member name such a
+        specification defines lives in the link namespace and does not stop a
+        producer from writing an attribute of that name.
 
     Raises
     ------
     SchemaError
         If a name is not a valid HDF5 attribute name.
     ReservedNameError
-        If a name is one H5Col reserves. The convention gives those names a
+        If a name is one H5Col reserves, or one a layered specification
+        reserves in this table group. The convention gives those names a
         meaning, so a producer's own metadata must not occupy them — a
         ``CLASS`` or ``NROWS`` attribute written as free-form metadata would
         make the column unreadable.
@@ -246,4 +299,11 @@ def validate_attribute_names(attributes: dict[str, object] | None, column: str) 
             raise ReservedNameError(
                 f"{name!r} is an attribute name H5Col writes itself and cannot "
                 f"be used as producer metadata on column {column!r}"
+            )
+        prefix = _claimed_by(name, layered)
+        if prefix is not None:
+            raise ReservedNameError(
+                f"{name!r} is an attribute name the {prefix} specification "
+                f"reserves in this table group and cannot be used as producer "
+                f"metadata on column {column!r}"
             )

@@ -327,3 +327,53 @@ def active_heps(group: Any) -> tuple[LayeredHEP, ...]:
     return tuple(
         _REGISTERED[prefix] for prefix in sorted(markers) if prefix in _REGISTERED
     )
+
+
+def reserved_names(group: Any) -> dict[str, str]:
+    """Names reserved in ``group`` beyond H5Col's own, by claiming prefix.
+
+    A group carrying no marker, or only markers for specifications h5col has
+    not been told about, reserves nothing extra. The names are the producer's
+    there, which is what scoping them to the marker is for.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    group:
+        A table group, or the group one is about to be written into.
+
+    Returns
+    -------
+    dict
+        Each reserved name mapped to the prefix of the specification that
+        reserves it. Where two active specifications define the same name, the
+        prefix that sorts first is reported; the name is unusable either way,
+        and only whom the refusal names differs.
+    """
+    claims: dict[str, str] = {}
+    for hep in active_heps(group):
+        for name in hep.names:
+            claims.setdefault(name, hep.prefix)
+    return claims
+
+
+def reserved_attribute_names(group: Any) -> dict[str, str]:
+    """Attribute names reserved in ``group`` beyond H5Col's own, by claiming prefix.
+
+    The attribute names alone, for checking producer metadata. A group or
+    member name a layered specification defines lives in the link namespace, so
+    it does not stand in the way of an attribute of the same name.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    group:
+        A table group, or the group one is about to be written into.
+    """
+    claims: dict[str, str] = {}
+    for hep in active_heps(group):
+        for name in hep.attribute_names:
+            claims.setdefault(name, hep.prefix)
+    return claims

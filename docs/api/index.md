@@ -22,6 +22,7 @@ filters
 missing
 indexes
 query
+layers
 exceptions
 modules
 ```
@@ -121,6 +122,15 @@ Search indexes:
    h5col.ChunkMinMaxIndex
    h5col.SortedRowsIndex
    h5col.BitmapIndex
+```
+
+Layered specifications:
+
+```{eval-rst}
+.. autosummary::
+
+   h5col.LayeredHEP
+   h5col.register_hep
 ```
 
 The query layer:

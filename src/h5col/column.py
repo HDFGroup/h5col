@@ -546,7 +546,8 @@ class Column:
             *kind* is unimplemented, or ``SEARCH_INDEXES`` already holds a
             dataset of the chosen name.
         ReservedNameError
-            If *name* is a H5Col reserved name.
+            If *name* is a H5Col reserved name, or one reserved by a layered
+            specification the table says it also follows.
         ConformanceError
             If the table carries no ``NROWS`` attribute.
         """

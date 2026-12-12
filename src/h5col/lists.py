@@ -24,7 +24,7 @@ from typing import Any
 import h5py
 import numpy as np
 
-from . import missing
+from . import layers, missing
 from ._hdf5 import (
     create_column_dataset,
     extend_to,
@@ -99,7 +99,7 @@ def reject_vlen(dtype: Any) -> None:
 # --------------------------------------------------------------------------- #
 # Spec validation (no file I/O)
 # --------------------------------------------------------------------------- #
-def validate_list_column_spec(spec: ListColumnSpec) -> None:
+def validate_list_column_spec(spec: ListColumnSpec, group: Any) -> None:
     """Validate a list column spec without touching the file.
 
     Parameters
@@ -107,8 +107,11 @@ def validate_list_column_spec(spec: ListColumnSpec) -> None:
     spec:
         The spec to check. Its name and its whole ``values`` tree, however
         deeply nested, are validated.
+    group:
+        The group the column is destined for, read only for the layered
+        specifications it says it follows, which reserve names there.
     """
-    validate_column_name(spec.name)
+    validate_column_name(spec.name, layers.reserved_names(group))
     _validate_values_spec(spec.values)
 
 
@@ -372,7 +375,7 @@ def create_list_column(
         Target chunk size for the datasets created here, when the spec sets no
         explicit ``chunks`` shape.
     """
-    name = validate_column_name(spec.name)
+    name = validate_column_name(spec.name, layers.reserved_names(table_group))
     g = table_group.create_group(name)
     write_ascii_token_attr(g, ATTR_CLASS, CLASS_LIST_COLUMN)
     write_ascii_token_attr(g, ATTR_KIND, KIND_OFFSETS)

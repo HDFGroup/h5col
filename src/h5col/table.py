@@ -178,7 +178,8 @@ class Table:
             If *group* is already a H5Col table group, a column spec is invalid,
             or an ``index_columns`` name is not among the declared columns.
         ReservedNameError
-            If a column name is a H5Col reserved name.
+            If a column name is a H5Col reserved name, or one reserved by a
+            layered specification *group* already says it follows.
         FillValueError
             If a column's fill value lies inside its declared valid range.
         """
@@ -203,7 +204,7 @@ class Table:
         # so an invalid spec never leaves a group marked as a (broken) table
         # group (H5Col forbids CLASS="COLUMN_TABLE" on a non-conformant group).
         for col in spec.columns:
-            cls._validate_column_spec(col)
+            cls._validate_column_spec(col, group)
         declared = {c.name for c in spec.columns}
         for ic in spec.index_columns:
             if ic not in declared:
@@ -263,7 +264,7 @@ class Table:
         return cls(group)
 
     @staticmethod
-    def _validate_column_spec(col: ColumnSpec | ListColumnSpec) -> None:
+    def _validate_column_spec(col: ColumnSpec | ListColumnSpec, group: Any) -> None:
         """Validate one column spec without touching the file.
 
         Parameters
@@ -276,12 +277,18 @@ class Table:
             applies to it. A :class:`~h5col.specs.ColumnSpec` is checked here
             for a legal column name and for a fill value consistent with the
             column's kind: categorical, boolean, or plain.
+        group:
+            The group the column is destined for. Only its marker attributes
+            are read, to learn which layered specifications reserve names here
+            on top of H5Col's own.
         """
-        validate_attribute_names(col.attributes, col.name)
+        validate_attribute_names(
+            col.attributes, col.name, layers.reserved_attribute_names(group)
+        )
         if isinstance(col, ListColumnSpec):
-            lists.validate_list_column_spec(col)
+            lists.validate_list_column_spec(col, group)
             return
-        validate_column_name(col.name)
+        validate_column_name(col.name, layers.reserved_names(group))
         if col.is_categorical:
             assert col.categories is not None
             ncats = len(col.categories)
@@ -389,7 +396,7 @@ class Table:
                 group, col, default_chunk_bytes=default_chunk_bytes
             )
 
-        name = validate_column_name(col.name)
+        name = validate_column_name(col.name, layers.reserved_names(group))
         dtype = col.resolved_dtype()
 
         if col.is_categorical:
@@ -1172,7 +1179,8 @@ class Table:
             (``kind=None``), *kind* is unimplemented, or ``SEARCH_INDEXES``
             already holds a dataset of the chosen name.
         ReservedNameError
-            If *name* is a H5Col reserved name.
+            If *name* is a H5Col reserved name, or one reserved by a layered
+            specification the table says it follows.
         ConformanceError
             If the table carries no ``NROWS`` attribute.
         """
@@ -1424,7 +1432,7 @@ class Table:
         cols = self._discover_columns()
         if spec.name in cols:
             raise SchemaError(f"column {spec.name!r} already exists")
-        self._validate_column_spec(spec)
+        self._validate_column_spec(spec, self._group)
 
         if isinstance(spec, ListColumnSpec):
             is_list = True

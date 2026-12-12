@@ -28,7 +28,7 @@ import h5py
 import numpy as np
 from h5py import h5t
 
-from . import references
+from . import layers, references
 from ._hdf5 import (
     read_bool_attr,
     read_str_attr,
@@ -870,7 +870,8 @@ def create_chunk_minmax(
         If the column's datatype is unsupported, or ``SEARCH_INDEXES`` already
         holds a dataset of the chosen name.
     ReservedNameError
-        If *name* is a H5Col reserved name.
+        If *name* is a H5Col reserved name, or one reserved by a layered
+        specification the table group says it follows.
     """
     nrows = read_uint64_attr(table_group, ATTR_NROWS)
     if nrows is None:
@@ -884,7 +885,7 @@ def create_chunk_minmax(
     if name is None:
         col_name = column_ds.name.rsplit("/", 1)[-1]
         name = f"{col_name}__chunk_minmax"
-    validate_index_dataset_name(name)
+    validate_index_dataset_name(name, layers.reserved_names(table_group))
 
     # GENERATION comes first when the table did not previously carry it, so
     # the tokens written below have something to be compared against.
@@ -948,7 +949,8 @@ def create_sorted_rows(
         If the column's datatype is unsupported, or ``SEARCH_INDEXES`` already
         holds a dataset of the chosen name.
     ReservedNameError
-        If *name* is a H5Col reserved name.
+        If *name* is a H5Col reserved name, or one reserved by a layered
+        specification the table group says it follows.
     """
     nrows = read_uint64_attr(table_group, ATTR_NROWS)
     if nrows is None:
@@ -962,7 +964,7 @@ def create_sorted_rows(
     if name is None:
         col_name = column_ds.name.rsplit("/", 1)[-1]
         name = f"{col_name}__sorted_rows"
-    validate_index_dataset_name(name)
+    validate_index_dataset_name(name, layers.reserved_names(table_group))
 
     generation = ensure_generation(table_group)
     si_group = table_group.require_group(GROUP_SEARCH_INDEXES)
@@ -1028,7 +1030,8 @@ def create_bitmap(
         If the column's datatype is unsupported, or ``SEARCH_INDEXES`` already
         holds the bitmap name or its ``<name>_values`` name.
     ReservedNameError
-        If *name* (or ``<name>_values``) is a H5Col reserved name.
+        If *name* (or ``<name>_values``) is a H5Col reserved name, or one
+        reserved by a layered specification the table group says it follows.
     """
     nrows = read_uint64_attr(table_group, ATTR_NROWS)
     if nrows is None:
@@ -1042,8 +1045,10 @@ def create_bitmap(
     if name is None:
         col_name = column_ds.name.rsplit("/", 1)[-1]
         name = f"{col_name}__bitmap"
-    validate_index_dataset_name(name)
-    validate_index_dataset_name(f"{name}_values")
+    validate_index_dataset_name(name, layers.reserved_names(table_group))
+    validate_index_dataset_name(
+        f"{name}_values", layers.reserved_names(table_group)
+    )
 
     generation = ensure_generation(table_group)
     si_group = table_group.require_group(GROUP_SEARCH_INDEXES)
