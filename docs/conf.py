@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 from pathlib import Path
 
@@ -142,6 +143,44 @@ def _check_version_directive_placement() -> None:
         )
 
 
+def _check_api_reference_coverage() -> None:
+    """Fail the build on a public name with no entry in the API reference.
+
+    Everything in ``h5col.__all__`` is offered to users, so everything in it
+    needs a page to land on. Nothing otherwise notices when it does not: a new
+    export ships, its docstring is perfectly good, and the reference section
+    simply never mentions it. Release 0.5.0 added eight names that way.
+
+    Only the forward direction needs checking. A directive naming something
+    that does not exist already fails the build, because autodoc cannot import
+    it.
+
+    Submodules are skipped. The ones meant for direct use are documented as a
+    group on the low-level modules page, and the rest are reached through the
+    classes and functions above them, which this does check.
+    """
+    documented: set[str] = set()
+    pattern = re.compile(
+        r"\.\.\s+auto(?:class|function|data|exception|module)::\s+h5col\.(\w+)"
+    )
+    for path in sorted((_REPO / "docs" / "api").glob("*.md")):
+        documented.update(pattern.findall(path.read_text(encoding="utf-8")))
+
+    missing = [
+        name
+        for name in h5col.__all__
+        if name != "__version__"
+        and not inspect.ismodule(getattr(h5col, name, None))
+        and name not in documented
+    ]
+    if missing:
+        raise RuntimeError(
+            "these names are exported from h5col but have no entry under "
+            "docs/api/, so nothing in the reference documents them:\n  "
+            + "\n  ".join(sorted(missing))
+        )
+
+
 def _check_pinned_install_version(latest: str) -> None:
     """Fail the build if the installation page pins a stale version.
 
@@ -170,6 +209,7 @@ latest_release = _latest_release()
 _check_pinned_install_version(latest_release)
 _check_version_directives()
 _check_version_directive_placement()
+_check_api_reference_coverage()
 
 # -- General -----------------------------------------------------------------
 extensions = [
