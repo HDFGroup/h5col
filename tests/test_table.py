@@ -22,7 +22,9 @@ from h5col import (
     Table,
     bool_dtype,
 )
-from h5col._hdf5 import write_utf8_attr
+from h5col.attrs import (
+    write_utf8_attr,
+)
 from h5col.exceptions import (
     ConformanceError,
     FillValueError,

@@ -10,7 +10,12 @@ import numpy as np
 import numpy.typing as npt
 
 from . import indexes, lists
-from ._hdf5 import read_str_attr, row_positions
+from ._hdf5 import (
+    row_positions,
+)
+from .attrs import (
+    read_str_attr,
+)
 from .booleans import decode_bool
 from .filters import FilterPipeline
 from .reserved import (

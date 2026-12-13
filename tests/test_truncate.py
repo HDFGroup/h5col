@@ -15,7 +15,9 @@ from h5col import (
     bool_dtype,
     indexes,
 )
-from h5col._hdf5 import write_uint64_attr
+from h5col.attrs import (
+    write_uint64_attr,
+)
 from h5col.reserved import ATTR_GENERATION, ATTR_NROWS
 from h5col.strings import FixedString
 

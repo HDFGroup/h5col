@@ -22,7 +22,7 @@ from h5col import (
     bool_dtype,
     field,
 )
-from h5col._hdf5 import (
+from h5col.attrs import (
     read_str_attr,
     write_ascii_token_attr,
     write_uint64_attr,

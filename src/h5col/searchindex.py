@@ -18,7 +18,11 @@ import h5py
 import numpy as np
 
 from . import categorical, indexes
-from ._hdf5 import read_bool_attr, read_str_attr, read_uint64_attr
+from .attrs import (
+    read_bool_attr,
+    read_str_attr,
+    read_uint64_attr,
+)
 from .exceptions import ConformanceError, SchemaError, StaleIndexError
 from .ordering import is_spacepad, normalize_strings
 from .reserved import (

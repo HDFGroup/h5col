@@ -19,10 +19,12 @@ from ._hdf5 import (
     create_column_dataset,
     extend_to,
     prepare_column_data,
+    substitute_fill_for_none,
+)
+from .attrs import (
     read_str_array_attr,
     read_str_attr,
     read_uint64_attr,
-    substitute_fill_for_none,
     write_ascii_token_attr,
     write_extra_attributes,
     write_uint64_attr,

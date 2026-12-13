@@ -36,6 +36,19 @@ to follow [Semantic Versioning](https://semver.org/).
   specifications](https://hdfgroup.github.io/h5col/guide/layered-specifications.html)
   chapter covers it.
 
+- **`h5col.attrs`: the typed attribute helpers are public.** H5Col gives several
+  of its attributes a particular HDF5 datatype where leaving to h5py defaults
+  could easily get it subtly wrong. The writers and readers for each shape moved
+  out of the private `h5col._hdf5` into a public module:
+  `write_ascii_token_attr`, `write_utf8_attr`, `write_utf8_array_attr`,
+  `write_uint64_attr`, `write_bool_attr`, `write_extra_attributes`,
+  `read_str_attr`, `read_str_array_attr`, `read_uint64_attr`, `read_bool_attr`
+  and `has_attr`.
+
+  This is what a specification layered on H5Col needs to write its own
+  attributes in the same shapes, including its `<PREFIX>_VERSION` marker, which
+  `h5col` will never write for it.
+
 - **A list column can carry a search index.** None of the four kinds H5Col
   defines describes a list column, so this needs a table following a layered
   specification that declares a kind for list columns. `validate()` now checks
@@ -63,6 +76,10 @@ to follow [Semantic Versioning](https://semver.org/).
   has that index left alone rather than rebuilt against one of them.
 
 ### Fixed
+
+- **`attrs.read_uint64_attr` answers `None` for a non-scalar attribute**
+  instead of raising `TypeError`. A caller asking a possibly-malformed file for
+  its row count or generation wants to hear that it has not got one.
 
 - **A column spec's extra `attributes` now reach a categorical or a list
   column.** They were validated against the reserved names and then written

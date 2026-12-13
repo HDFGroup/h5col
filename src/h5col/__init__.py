@@ -15,6 +15,7 @@ from __future__ import annotations
 import hdf5plugin as _hdf5plugin  # noqa: F401
 
 from . import (
+    attrs,
     indexes,
     info,
     layers,
@@ -83,6 +84,7 @@ __version__ = "0.6.0.dev0"
 __all__ = [
     "__version__",
     # submodules
+    "attrs",
     "indexes",
     "info",
     "layers",

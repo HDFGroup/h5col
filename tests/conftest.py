@@ -11,7 +11,10 @@ import numpy as np
 import pytest
 
 from h5col import Table, indexes
-from h5col._hdf5 import write_ascii_token_attr, write_uint64_attr
+from h5col.attrs import (
+    write_ascii_token_attr,
+    write_uint64_attr,
+)
 from h5col.reserved import (
     ATTR_KIND,
     ATTR_SOURCE_GENERATION,

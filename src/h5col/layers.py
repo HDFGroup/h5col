@@ -30,7 +30,9 @@ from typing import Any
 
 import numpy as np
 
-from ._hdf5 import read_str_attr
+from .attrs import (
+    read_str_attr,
+)
 from .exceptions import ReservedNameError, SchemaError
 from .reserved import (
     RESERVED_ATTRIBUTE_NAMES,

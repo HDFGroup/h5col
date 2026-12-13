@@ -28,6 +28,8 @@ from . import layers, missing
 from ._hdf5 import (
     create_column_dataset,
     extend_to,
+)
+from .attrs import (
     read_str_attr,
     write_ascii_token_attr,
     write_utf8_attr,

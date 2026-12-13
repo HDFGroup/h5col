@@ -9,7 +9,13 @@ import numpy as np
 import numpy.typing as npt
 
 from . import arrow, categorical, indexes, missing
-from ._hdf5 import gather_rows, read_str_attr, row_positions
+from ._hdf5 import (
+    gather_rows,
+    row_positions,
+)
+from .attrs import (
+    read_str_attr,
+)
 from .booleans import decode_bool, is_bool_dtype
 from .filters import FilterPipeline
 from .reserved import (

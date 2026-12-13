@@ -25,7 +25,10 @@ from h5col import (
     field,
     query,
 )
-from h5col._hdf5 import write_ascii_token_attr, write_uint64_attr
+from h5col.attrs import (
+    write_ascii_token_attr,
+    write_uint64_attr,
+)
 from h5col.reserved import (
     ATTR_ORDERED,
     ATTR_SEARCH_INDEX_LIST,

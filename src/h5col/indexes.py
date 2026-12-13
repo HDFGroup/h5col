@@ -29,7 +29,7 @@ import numpy as np
 from h5py import h5t
 
 from . import layers, references
-from ._hdf5 import (
+from .attrs import (
     read_bool_attr,
     read_str_attr,
     read_uint64_attr,

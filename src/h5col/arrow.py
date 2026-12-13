@@ -36,7 +36,12 @@ import numpy as np
 import numpy.typing as npt
 
 from . import categorical, missing
-from ._hdf5 import read_str_attr, row_positions
+from ._hdf5 import (
+    row_positions,
+)
+from .attrs import (
+    read_str_attr,
+)
 from .booleans import bool_dtype, decode_bool, is_bool_dtype
 from .categorical import choose_code_dtype
 from .exceptions import ConformanceError, SchemaError

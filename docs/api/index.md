@@ -1,9 +1,8 @@
 # API reference
 
-Everything documented here is importable from the top-level `h5col` package,
-which is the intended way to use the library. The pages group the public API
-by topic; each entry's full documentation, including the exceptions it can
-raise, is generated from the docstrings in the source.
+Everything documented here is importable from the top-level `h5col` package. The
+pages group the public API by topic. Each entry's full documentation, including
+the exceptions it can raise, is generated from the docstrings in the source.
 
 Anything added after the first release carries a *New in version* note. An
 entry without one has been there since 0.1.0. These pages are built from
@@ -23,6 +22,7 @@ missing
 indexes
 query
 layers
+attrs
 exceptions
 modules
 ```
@@ -132,6 +132,9 @@ Layered specifications:
    h5col.LayeredHEP
    h5col.register_hep
 ```
+
+If a layered specification needs to write h5col-style attributes, the available
+API is described on [their own page](attrs.md).
 
 The query layer:
 
