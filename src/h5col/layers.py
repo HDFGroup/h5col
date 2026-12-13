@@ -377,3 +377,44 @@ def reserved_attribute_names(group: Any) -> dict[str, str]:
         for name in hep.attribute_names:
             claims.setdefault(name, hep.prefix)
     return claims
+
+
+def list_column_kinds(group: Any) -> frozenset[str]:
+    """The search-index kinds that may describe a list column in ``group``.
+
+    None of the kinds H5Col itself defines says anything about a list column,
+    whose row values are lists rather than single values. So this is empty
+    unless the group follows a layered specification that declares kinds for
+    them.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    group:
+        A table group.
+    """
+    kinds: set[str] = set()
+    for hep in active_heps(group):
+        kinds |= hep.list_column_kinds
+    return frozenset(kinds)
+
+
+def unregistered_markers(group: Any) -> frozenset[str]:
+    """Prefixes of specifications *group* follows that h5col knows nothing about.
+
+    The marker says the table follows something; with no description of it,
+    h5col cannot tell what that specification defines. Where a check would
+    otherwise refuse what one of them might well permit, this is the reason to
+    accept instead — h5col should not reject a file on the strength of what it
+    has not been told.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    group:
+        A table group.
+    """
+    known = {hep.prefix for hep in active_heps(group)}
+    return frozenset(marker_attributes(group)) - known

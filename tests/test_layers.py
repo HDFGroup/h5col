@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 import h5py
 import numpy as np
@@ -10,22 +11,29 @@ import pytest
 
 from h5col import (
     ColumnSpec,
+    ConformanceError,
     LayeredHEP,
     LeafValuesSpec,
+    ListColumn,
     ListColumnSpec,
+    SchemaError,
     Table,
+    references,
     register_hep,
 )
-from h5col.exceptions import ReservedNameError, SchemaError
+from h5col.exceptions import ReservedNameError
 from h5col.layers import (
     active_heps,
+    list_column_kinds,
     marker_attributes,
     registered_heps,
     reserved_attribute_names,
     reserved_names,
     unregister_hep,
+    unregistered_markers,
 )
 from h5col.lists import create_list_column, validate_list_column_spec
+from h5col.reserved import ATTR_SEARCH_INDEX_LIST
 
 # A specification that does not exist, standing in for any that might. Nothing
 # in h5col knows or implements a particular one.
@@ -410,3 +418,197 @@ def test_creating_a_list_column_checks_the_name_itself(
             t.group,
             ListColumnSpec(name="EXAMPLE_SIDECAR", values=LeafValuesSpec(dtype="i4")),
         )
+
+
+# -- search indexes over list columns ---------------------------------------- #
+def list_table(h5file: h5py.File, **markers: str) -> Table:
+    """A table with one list column holding two rows, plus any markers."""
+    t = Table.create(
+        h5file.create_group("t"),
+        [ListColumnSpec(name="r", values=LeafValuesSpec(dtype="f4"))],
+    )
+    t.append({"r": [[1.0], [2.0, 3.0]]})
+    for prefix, revision in markers.items():
+        t.group.attrs[f"{prefix}_VERSION"] = np.bytes_(revision.encode())
+    return t
+
+
+def link(column: Any, index: Any) -> None:
+    """Reference *index* from *column*'s SEARCH_INDEX_LIST."""
+    references.append_ref_to_array_attr(column, ATTR_SEARCH_INDEX_LIST, index)
+
+
+def test_a_declared_kind_makes_a_list_column_index_conformant(
+    h5file: h5py.File, registered: LayeredHEP, hand_built_index: Any
+) -> None:
+    t = list_table(h5file, EXAMPLE="1.0")
+    link(t["r"].group, hand_built_index(t, "r__sketch", "EXAMPLE_SKETCH"))
+    t.validate()
+
+
+def test_a_kind_the_specification_does_not_declare_for_lists_is_refused(
+    h5file: h5py.File, registered: LayeredHEP, hand_built_index: Any
+) -> None:
+    # EXAMPLE defines EXAMPLE_SUMMARY but declares only EXAMPLE_SKETCH for
+    # list columns.
+    t = list_table(h5file, EXAMPLE="1.0")
+    link(t["r"].group, hand_built_index(t, "r__summary", "EXAMPLE_SUMMARY"))
+    with pytest.raises(ConformanceError, match="does not declare it for list"):
+        t.validate()
+
+
+def test_an_unknown_marker_does_not_excuse_a_registered_kind(
+    h5file: h5py.File, registered: LayeredHEP, hand_built_index: Any
+) -> None:
+    # A table may carry several markers only when no kind is defined by more
+    # than one of the specifications. EXAMPLE defines EXAMPLE_SUMMARY, so
+    # OTHER cannot be the one that declares it for list columns, whatever
+    # OTHER turns out to be: EXAMPLE's answer is final and h5col can check it.
+    t = list_table(h5file, EXAMPLE="1.0", OTHER="2.0")
+    link(t["r"].group, hand_built_index(t, "r__summary", "EXAMPLE_SUMMARY"))
+    with pytest.raises(ConformanceError, match="does not declare it for list"):
+        t.validate()
+
+
+def test_an_unknown_marker_still_excuses_a_kind_nobody_registered_defines(
+    h5file: h5py.File, registered: LayeredHEP, hand_built_index: Any
+) -> None:
+    # The other side of the same rule: no registered specification defines
+    # OTHER_SKETCH, so OTHER may well be the one that declares it.
+    t = list_table(h5file, EXAMPLE="1.0", OTHER="2.0")
+    link(t["r"].group, hand_built_index(t, "r__other", "OTHER_SKETCH"))
+    t.validate()
+
+
+def test_the_same_index_is_refused_without_the_marker(
+    h5file: h5py.File, registered: LayeredHEP, hand_built_index: Any
+) -> None:
+    # A kind defined by a layered specification is unknown in a table that
+    # does not carry that specification's marker.
+    t = list_table(h5file)
+    link(t["r"].group, hand_built_index(t, "r__sketch", "EXAMPLE_SKETCH"))
+    with pytest.raises(ConformanceError, match="no specification this table"):
+        t.validate()
+
+
+def test_a_marker_h5col_cannot_check_is_given_the_benefit_of_the_doubt(
+    h5file: h5py.File, hand_built_index: Any
+) -> None:
+    # Nothing registered: h5col cannot tell whether OTHER declares this kind
+    # for list columns, and must not reject the file on that ignorance.
+    t = list_table(h5file, OTHER="1.0")
+    link(t["r"].group, hand_built_index(t, "r__sketch", "OTHER_SKETCH"))
+    t.validate()
+
+
+def test_an_unknown_marker_does_not_excuse_a_h5col_kind(
+    h5file: h5py.File, hand_built_index: Any
+) -> None:
+    # No layered specification may redefine a H5Col kind, so an unverifiable
+    # marker cannot make one legal over a list column.
+    t = list_table(h5file, OTHER="1.0")
+    link(t["r"].group, hand_built_index(t, "r__bitmap", "BITMAP"))
+    with pytest.raises(ConformanceError, match="none of the kinds H5Col"):
+        t.validate()
+
+
+def test_one_index_claimed_by_a_list_column_and_a_scalar_column(
+    h5file: h5py.File, registered: LayeredHEP, hand_built_index: Any
+) -> None:
+    # Rule 4's "a single search-index dataset MUST NOT cover multiple columns"
+    # has to span both column shapes, or the check has a hole.
+    t = Table.create(
+        h5file.create_group("t"),
+        [
+            ColumnSpec(name="x", dtype="i4"),
+            ListColumnSpec(name="r", values=LeafValuesSpec(dtype="f4")),
+        ],
+    )
+    t.append({"x": [1, 2], "r": [[1.0], [2.0, 3.0]]})
+    t.group.attrs["EXAMPLE_VERSION"] = np.bytes_(b"1.0")
+    index = hand_built_index(t, "shared__sketch", "EXAMPLE_SKETCH")
+    link(t["r"].group, index)
+    link(t["x"].dataset, index)
+    with pytest.raises(ConformanceError, match="exactly one column"):
+        t.validate()
+
+
+# -- the object API ----------------------------------------------------------- #
+def test_a_list_column_reports_its_search_indexes(
+    h5file: h5py.File, registered: LayeredHEP, hand_built_index: Any
+) -> None:
+    t = list_table(h5file, EXAMPLE="1.0")
+    link(t["r"].group, hand_built_index(t, "r__sketch", "EXAMPLE_SKETCH"))
+    found = t["r"].search_indexes
+    assert [si.name for si in found] == ["r__sketch"]
+    assert found[0].kind == "EXAMPLE_SKETCH"
+
+
+def test_a_list_column_without_indexes_reports_none(h5file: h5py.File) -> None:
+    assert list_table(h5file)["r"].search_indexes == []
+
+
+def test_an_index_resolves_back_to_its_list_column(
+    h5file: h5py.File, registered: LayeredHEP, hand_built_index: Any
+) -> None:
+    # Through Table.search_indexes the wrapper is unbound, so this exercises
+    # the scan rather than the binding.
+    t = list_table(h5file, EXAMPLE="1.0")
+    link(t["r"].group, hand_built_index(t, "r__sketch", "EXAMPLE_SKETCH"))
+    column = t.search_indexes["r__sketch"].column
+    assert isinstance(column, ListColumn)
+    assert column.name == "r"
+
+
+def test_a_list_column_index_has_no_column_dataset_to_read(
+    h5file: h5py.File, registered: LayeredHEP, hand_built_index: Any
+) -> None:
+    # The families h5col implements answer predicates by reading the column's
+    # values; a list column holds lists, so there is nothing for them to read.
+    t = list_table(h5file, EXAMPLE="1.0")
+    link(t["r"].group, hand_built_index(t, "r__sketch", "EXAMPLE_SKETCH"))
+    with pytest.raises(SchemaError, match="list column"):
+        t["r"].search_indexes[0]._column_dataset()
+
+
+def test_building_an_index_over_a_list_column_is_still_refused(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    # Every kind h5col builds describes a column dataset, marker or no marker.
+    t = list_table(h5file, EXAMPLE="1.0")
+    with pytest.raises(SchemaError, match="list column"):
+        t.add_search_index("r")
+
+
+def test_info_reports_a_list_columns_indexes(
+    h5file: h5py.File, registered: LayeredHEP, hand_built_index: Any
+) -> None:
+    t = list_table(h5file, EXAMPLE="1.0")
+    link(t["r"].group, hand_built_index(t, "r__sketch", "EXAMPLE_SKETCH"))
+    (info_r,) = [c for c in t.info().columns if c.name == "r"]
+    reported = info_r.indexes
+    assert [i.kind for i in reported] == ["EXAMPLE_SKETCH"]
+
+
+# -- the per-table kind questions --------------------------------------------- #
+def test_no_h5col_kind_describes_a_list_column(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    assert list_column_kinds(list_table(h5file).group) == frozenset()
+
+
+def test_a_marked_table_offers_the_specifications_list_kinds(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    t = list_table(h5file, EXAMPLE="1.0")
+    assert list_column_kinds(t.group) == {"EXAMPLE_SKETCH"}
+    # EXAMPLE_SUMMARY is one of its kinds but not one it declares for lists.
+    assert "EXAMPLE_SUMMARY" in EXAMPLE.kinds
+
+
+def test_unregistered_markers_are_reported_as_such(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    t = list_table(h5file, EXAMPLE="1.0", OTHER="2.0")
+    assert unregistered_markers(t.group) == {"OTHER"}
+    assert list_column_kinds(t.group) == {"EXAMPLE_SKETCH"}

@@ -1159,8 +1159,10 @@ class Table:
         Parameters
         ----------
         column:
-            Name of the column to index. It must be a scalar column; list
-            columns cannot be indexed.
+            Name of the column to index. It must be a column dataset. A
+            list column may carry a search index of a kind defined by a
+            specification layered on H5Col, but h5col builds none of those —
+            every kind it knows how to build describes a column dataset.
         kind:
             ``CHUNK_MINMAX``, ``SORTED_ROWS`` or ``BITMAP``. None (the default)
             picks the family that suits the column's datatype, as above.
@@ -1190,7 +1192,8 @@ class Table:
         ds = cols[column]
         if not isinstance(ds, h5py.Dataset):
             raise SchemaError(
-                f"search indexes over list columns are not permitted ({column!r})"
+                f"h5col builds no search index over a list column ({column!r}); "
+                "every kind it knows how to build describes a column dataset"
             )
         if kind is None:
             if not indexes.supported_index_dtype(ds.dtype):

@@ -46,3 +46,17 @@ table carries, whether or not h5col knows the specification.
 
 .. autofunction:: h5col.layers.reserved_attribute_names
 ```
+
+## Search-index kinds
+
+Which kinds mean anything in a given table is a question about that table, not
+about h5col. None of the kinds H5Col itself defines describes a list column, so
+a list column carries a search index only on a table that follows a
+specification declaring kinds for them — see
+{func}`~h5col.indexes.validate_list_column_indexes` for how that is checked.
+
+```{eval-rst}
+.. autofunction:: h5col.layers.list_column_kinds
+
+.. autofunction:: h5col.layers.unregistered_markers
+```

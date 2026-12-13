@@ -291,6 +291,46 @@ def column_datasets(table_group: Any) -> dict[str, Any]:
     }
 
 
+def list_column_groups(table_group: Any) -> dict[str, Any]:
+    """Direct-child groups of the table group that are list columns.
+
+    Direct children only. A group nested inside a list column carries the same
+    ``CLASS`` and ``KIND``, but it is part of that column's encoding rather
+    than a column of the table.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group.
+    """
+    return {
+        name: obj
+        for name, obj in table_group.items()
+        if isinstance(obj, h5py.Group)
+        and read_str_attr(obj, ATTR_CLASS) == CLASS_LIST_COLUMN
+    }
+
+
+def table_columns(table_group: Any) -> dict[str, Any]:
+    """Every column of the table, of either shape, by name.
+
+    The rank-1 column datasets together with the top-level list column groups:
+    the objects that may carry ``SEARCH_INDEX_LIST``. Use
+    :func:`column_datasets` where only a column dataset will do — anything
+    that reads a dtype, a chunk shape or the values themselves.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group.
+    """
+    return {**column_datasets(table_group), **list_column_groups(table_group)}
+
+
 def column_index_datasets(table_group: Any, column_ds: Any) -> list[Any]:
     """Resolve the column's ``SEARCH_INDEX_LIST`` references, in order.
 
@@ -304,7 +344,10 @@ def column_index_datasets(table_group: Any, column_ds: Any) -> list[Any]:
     table_group:
         The table's HDF5 group, against which the references are resolved.
     column_ds:
-        The column dataset whose ``SEARCH_INDEX_LIST`` is read.
+        The column whose ``SEARCH_INDEX_LIST`` is read — a column dataset, or
+        a list column group, which may carry the attribute under the
+        conditions of :func:`validate_list_column_indexes`. Only the object's
+        attributes are read, so either shape works.
     """
     if ATTR_SEARCH_INDEX_LIST not in column_ds.attrs:
         return []
@@ -332,9 +375,14 @@ def find_index_column(table_group: Any, index_ds: Any) -> Any | None:
     """The column whose ``SEARCH_INDEX_LIST`` references *index_ds*, or None.
 
     The column-side attribute is the only linkage the spec defines — index
-    datasets carry no back-pointer — so this scans the table's column datasets.
-    A malformed (non-1-D) ``SEARCH_INDEX_LIST`` on some column is skipped, so
+    datasets carry no back-pointer — so this scans the table's columns. A
+    malformed (non-1-D) ``SEARCH_INDEX_LIST`` on some column is skipped, so
     one bad column cannot break lookups for every other column's indexes.
+
+    A list column may carry the attribute too, under the conditions of
+    :func:`validate_list_column_indexes`, so the answer is a column dataset or
+    a list column group. Callers that go on to read the column's values must
+    check which they got.
 
     An index claimed by more than one column violates the spec's "a single
     search-index dataset MUST NOT cover multiple columns"; there is then no
@@ -344,12 +392,12 @@ def find_index_column(table_group: Any, index_ds: Any) -> Any | None:
     Parameters
     ----------
     table_group:
-        The table's HDF5 group, whose column datasets are scanned.
+        The table's HDF5 group, whose columns are scanned.
     index_ds:
         The search-index dataset to find the owner of.
     """
     claimants: list[Any] = []
-    for col_ds in column_datasets(table_group).values():
+    for col_ds in table_columns(table_group).values():
         if ATTR_SEARCH_INDEX_LIST not in col_ds.attrs:
             continue
         refs = np.asarray(col_ds.attrs[ATTR_SEARCH_INDEX_LIST])
@@ -1377,9 +1425,15 @@ def append_refresh_indexes(table_group: Any, g_old: int, n_new: int) -> bool:
         for col_ds in column_datasets(table_group).values()
         if ATTR_SEARCH_INDEX_LIST in col_ds.attrs
     ]
+    # Count claims across every column of the table, not only the ones this
+    # function can rebuild: a list column may claim an index too, and an index
+    # two columns claim has no column to be rebuilt against whichever shapes
+    # those columns are.
     claims: dict[str, int] = {}
-    for col_ds in columns:
-        for index_ds in column_index_datasets(table_group, col_ds):
+    for col in table_columns(table_group).values():
+        if ATTR_SEARCH_INDEX_LIST not in col.attrs:
+            continue
+        for index_ds in column_index_datasets(table_group, col):
             claims[index_ds.name] = claims.get(index_ds.name, 0) + 1
 
     touched = False
@@ -1427,7 +1481,9 @@ def refresh_all_indexes(table_group: Any) -> int:
         if index_is_valid(index_ds, table_group):
             continue
         col_ds = find_index_column(table_group, index_ds)
-        if col_ds is None:
+        if col_ds is None or not isinstance(col_ds, h5py.Dataset):
+            # None: an orphan. A group: a list column, whose indexes belong to
+            # a layered specification that h5col cannot rebuild.
             continue
         if _refresh_one(table_group, index_ds, col_ds, nrows, generation):
             count += 1
@@ -1437,7 +1493,7 @@ def refresh_all_indexes(table_group: Any) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# Validation (consistency rules 3, 4, 9, 12)
+# Validation (consistency rules 3, 4, 9, 12, 14)
 # --------------------------------------------------------------------------- #
 def _require_scalar_uint64(obj: Any, attr: str, what: str) -> None:
     """Require *attr* on *obj* to be present and a scalar uint64 (rule 12).
@@ -1522,6 +1578,10 @@ def _require_kind_attr(obj: Any, name: str) -> None:
     """
     if np.asarray(obj.attrs[ATTR_KIND]).shape != ():
         raise ConformanceError(f"search index {name!r} KIND must be a scalar attribute")
+    if index_kind(obj) is None:
+        raise ConformanceError(
+            f"search index {name!r} KIND does not decode as text"
+        )
     tid = obj.attrs.get_id(ATTR_KIND).get_type()
     if (
         tid.get_class() != h5t.STRING
@@ -1871,6 +1931,106 @@ def _deep_check_bitmap(
             )
 
 
+def _objects_below(group: Any, prefix: str = "") -> list[tuple[str, Any]]:
+    """Every object below *group*, each with its path relative to it.
+
+    Datasets as well as groups: a list column's ``OFFSETS`` is as much a part
+    of that column's encoding as a nested level is, and neither is a column of
+    the table.
+
+    Parameters
+    ----------
+    group:
+        The group to descend into.
+    prefix:
+        Path already walked, used by the recursion; callers leave it empty.
+    """
+    found: list[tuple[str, Any]] = []
+    for name, obj in group.items():
+        path = f"{prefix}{name}"
+        found.append((path, obj))
+        if isinstance(obj, h5py.Group):
+            found.extend(_objects_below(obj, f"{path}/"))
+    return found
+
+
+def validate_list_column_indexes(table_group: Any) -> None:
+    """Rule 14: a list column carries ``SEARCH_INDEX_LIST`` only on two conditions.
+
+    It must be a direct child of the table group, and every search index it
+    references must be of a kind declared to apply to list columns. None of the
+    kinds H5Col itself defines describes a list column — they describe the
+    values of a rank-1 dataset, and a list column's row value is a list — so
+    the attribute belongs on one only in a table that follows a layered
+    specification declaring kinds for them.
+
+    A group nested inside a list column is part of that column's encoding and
+    is not a column of the table, so it may not carry the attribute at all,
+    whatever the table follows.
+
+    Where the table carries a marker for a specification h5col has not been
+    told about, a kind h5col cannot otherwise place is accepted. That
+    specification may well declare it for list columns, and h5col should not
+    reject a file on the strength of what it has not been told.
+
+    A kind that a registered specification *defines* is not such a kind, even
+    alongside a marker h5col cannot check. A table may carry several markers
+    only when no kind is defined by more than one of the specifications, so
+    the one that defines a kind is the one that says whether it describes a
+    list column, and its answer is final.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group.
+
+    Raises
+    ------
+    ConformanceError
+        On the first violation found.
+    """
+    allowed = layers.list_column_kinds(table_group)
+    defined = {kind for hep in layers.active_heps(table_group) for kind in hep.kinds}
+    unverifiable = bool(layers.unregistered_markers(table_group))
+    for name, group in list_column_groups(table_group).items():
+        for path, nested in _objects_below(group):
+            if ATTR_SEARCH_INDEX_LIST in nested.attrs:
+                raise ConformanceError(
+                    f"{path!r} inside list column {name!r} carries "
+                    "SEARCH_INDEX_LIST; it is part of the column's encoding, "
+                    "not a column of the table"
+                )
+        if ATTR_SEARCH_INDEX_LIST not in group.attrs:
+            continue
+        for index_ds in column_index_datasets(table_group, group):
+            kind = index_kind(index_ds)
+            if kind is None:
+                # A missing or malformed KIND is rule 3's and rule 4's to
+                # report, with messages that say what is wrong with it.
+                continue
+            if kind in SEARCH_INDEX_KINDS:
+                raise ConformanceError(
+                    f"list column {name!r} references a {kind} search index; "
+                    "none of the kinds H5Col defines describes a list column"
+                )
+            if kind in allowed:
+                continue
+            if kind in defined:
+                raise ConformanceError(
+                    f"list column {name!r} references a {kind} search index; "
+                    "the specification that defines that kind does not declare "
+                    "it for list columns"
+                )
+            if unverifiable:
+                continue
+            raise ConformanceError(
+                f"list column {name!r} references a {kind} search index, which "
+                "no specification this table follows declares for list columns"
+            )
+
+
 def validate_search_indexes(
     table_group: Any, nrows: int, *, deep: bool = False
 ) -> None:
@@ -1957,17 +2117,8 @@ def validate_search_indexes(
             _require_scalar_uint64(obj, ATTR_SOURCE_GENERATION, f"index {name!r}")
             _require_scalar_uint64(obj, ATTR_SOURCE_NROWS, f"index {name!r}")
 
-    # A list column group MUST NOT carry SEARCH_INDEX_LIST (spec, "List column
-    # attributes"): this revision defines no search indexes over list columns.
-    for name, obj in table_group.items():
-        if (
-            isinstance(obj, h5py.Group)
-            and read_str_attr(obj, ATTR_CLASS) == CLASS_LIST_COLUMN
-            and ATTR_SEARCH_INDEX_LIST in obj.attrs
-        ):
-            raise ConformanceError(
-                f"list column {name!r} must not carry SEARCH_INDEX_LIST"
-            )
+    # Rule 14: which list columns may carry SEARCH_INDEX_LIST, and for what.
+    validate_list_column_indexes(table_group)
 
     # Rule 4: every SEARCH_INDEX_LIST reference resolves to a KIND-tagged
     # dataset under this table's SEARCH_INDEXES subgroup — and no index
@@ -1975,7 +2126,7 @@ def validate_search_indexes(
     # dataset MUST NOT cover multiple columns").
     si_prefix = None if si_group is None else f"{si_group.name}/"
     claimed_by: dict[str, str] = {}
-    columns = column_datasets(table_group)
+    columns = table_columns(table_group)
     for col_name, col_ds in columns.items():
         if ATTR_SEARCH_INDEX_LIST not in col_ds.attrs:
             continue
@@ -2035,6 +2186,9 @@ def validate_search_indexes(
         col_ds = find_index_column(table_group, obj)
         if col_ds is None:
             continue  # orphan index: no column claims it, nothing to describe
+        # col_ds is a column dataset here, never a list column group: rule 14
+        # ran earlier and refused every kind in SUPPORTED_KINDS over a list
+        # column, and the skip above drops every other kind.
         deep_here = deep and supported_index_dtype(col_ds.dtype)
         if kind == KIND_CHUNK_MINMAX:
             _validate_minmax_structure(obj, col_ds, nrows, name)
@@ -2086,6 +2240,7 @@ __all__ = [
     "find_index_column",
     "index_is_valid",
     "index_kind",
+    "list_column_groups",
     "minmax_dtype",
     "mutation_generation",
     "refresh_all_indexes",
@@ -2094,6 +2249,8 @@ __all__ = [
     "source_chunk_len",
     "supported_index_dtype",
     "supported_minmax_dtype",
+    "table_columns",
     "table_generation",
+    "validate_list_column_indexes",
     "validate_search_indexes",
 ]

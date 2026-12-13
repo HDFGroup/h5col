@@ -9,7 +9,7 @@ import h5py
 import numpy as np
 import numpy.typing as npt
 
-from . import lists
+from . import indexes, lists
 from ._hdf5 import read_str_attr, row_positions
 from .booleans import decode_bool
 from .filters import FilterPipeline
@@ -19,6 +19,7 @@ from .reserved import (
     ATTR_UNITS_VOCABULARY,
     MEMBER_MASK,
 )
+from .searchindex import SearchIndex, wrap_index
 from .storage import Storage, group_storage
 
 if TYPE_CHECKING:
@@ -164,6 +165,38 @@ class ListColumn:
         .. versionadded:: 0.5.0
         """
         return group_storage(self._g)
+
+    @property
+    def search_indexes(self) -> list[SearchIndex]:
+        """Search indexes bound to this column, from ``SEARCH_INDEX_LIST``.
+
+        A list column may carry the attribute only when the table follows a
+        specification layered on H5Col that declares search-index kinds for
+        list columns; see :func:`h5col.indexes.validate_list_column_indexes`.
+        h5col builds no such index itself — every kind it knows how to build
+        describes a column dataset.
+
+        This reports what the file says, as a consumer does: whatever the
+        column references, without asking whether the table is entitled to it.
+        ``Table.validate`` is what answers that. Dangling and null references
+        are skipped.
+
+        The wrappers are bound to this column, so they report it as their
+        column even on a non-conformant file where another column claims the
+        same index dataset.
+
+        .. versionadded:: 0.6.0
+
+        Raises
+        ------
+        ConformanceError
+            If the column's ``SEARCH_INDEX_LIST`` attribute is malformed (not
+            a 1-D array of object references).
+        """
+        return [
+            wrap_index(ds, self._table, self._g)
+            for ds in indexes.column_index_datasets(self._table.group, self._g)
+        ]
 
     def read(self, *, masked: bool = True) -> list[Any]:
         """Read rows ``[0, NROWS)`` as a list of per-row lists (``None`` = null).

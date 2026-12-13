@@ -38,6 +38,7 @@ from .strings import FixedString
 
 if TYPE_CHECKING:
     from .column import Column
+    from .listcolumn import ListColumn
     from .table import Table
 
 #: Comparison operators understood by the range-query methods
@@ -141,12 +142,19 @@ def _canon_element(value: Any, *, spacepad: bool = False) -> Any:
 class SearchIndex:
     """One search-index dataset of a table, wrapping its HDF5 dataset.
 
-    A wrapper obtained *through a column* (``Column.search_indexes``) is bound
-    to that column; one obtained table-wide (``Table.search_indexes``) resolves
-    its column by scanning ``SEARCH_INDEX_LIST`` attributes, the only linkage
-    the spec defines. Binding matters on non-conformant files where two columns
-    claim the same index: the bound wrapper still answers for its own column,
-    while the scan refuses to pick one.
+    A wrapper obtained *through a column* (``Column.search_indexes`` or
+    ``ListColumn.search_indexes``) is bound to that column; one obtained
+    table-wide (``Table.search_indexes``) resolves its column by scanning
+    ``SEARCH_INDEX_LIST`` attributes, the only linkage the spec defines.
+    Binding matters on non-conformant files where two columns claim the same
+    index: the bound wrapper still answers for its own column, while the scan
+    refuses to pick one.
+
+    A list column may carry an index of a kind defined by a specification
+    layered on H5Col. The families implemented here are not such kinds — they
+    answer predicates by reading a column's values — so their query methods
+    raise rather than guess when the column they are bound to is a list
+    column.
     """
 
     def __init__(self, dataset: Any, table: Table, column_ds: Any = None) -> None:
@@ -208,28 +216,43 @@ class SearchIndex:
         return indexes.index_is_valid(self._ds, self._table.group)
 
     @property
-    def column(self) -> Column | None:
+    def column(self) -> Column | ListColumn | None:
         """The column this index accelerates.
 
         The bound column when the wrapper came from one; otherwise resolved by
-        scanning ``SEARCH_INDEX_LIST`` attributes.
+        scanning ``SEARCH_INDEX_LIST`` attributes. A list column may carry one
+        too, so the answer is a :class:`~h5col.Column` or a
+        :class:`~h5col.ListColumn`.
         """
-        from .column import Column
-
         col_ds = self._column_ds
         if col_ds is None:
             col_ds = indexes.find_index_column(self._table.group, self._ds)
         if col_ds is None:
             return None
-        return Column(col_ds, self._table)
+        return self._table._wrap(col_ds)
 
     def _column_dataset(self) -> Any:
-        if self._column_ds is not None:
-            return self._column_ds
-        col_ds = indexes.find_index_column(self._table.group, self._ds)
+        """The column dataset this index describes, for the families that read it.
+
+        Raises
+        ------
+        SchemaError
+            If no column claims the index, or the one that does is a list
+            column. The index families implemented here read a column's values
+            to answer a predicate, and a list column holds lists.
+        """
+        col_ds = self._column_ds
+        if col_ds is None:
+            col_ds = indexes.find_index_column(self._table.group, self._ds)
         if col_ds is None:
             raise SchemaError(
                 f"no column's SEARCH_INDEX_LIST references index {self.name!r}"
+            )
+        if not isinstance(col_ds, h5py.Dataset):
+            raise SchemaError(
+                f"search index {self.name!r} belongs to list column "
+                f"{col_ds.name.rsplit('/', 1)[-1]!r}; this index family reads "
+                "a column dataset"
             )
         return col_ds
 
@@ -261,7 +284,8 @@ class ChunkMinMaxIndex(SearchIndex):
         ------
         SchemaError
             If this is an unbound wrapper whose column cannot be resolved from
-            any ``SEARCH_INDEX_LIST``.
+            any ``SEARCH_INDEX_LIST``, or if the column it resolves to is a
+            list column, which holds no values this family can read.
         """
         return self._ds[: self.n_chunks]
 
@@ -707,8 +731,9 @@ def wrap_index(dataset: Any, table: Table, column_ds: Any = None) -> SearchIndex
     table:
         The table the index belongs to.
     column_ds:
-        The column dataset the index was obtained through, binding the wrapper
-        to that column (see :class:`SearchIndex`). None leaves it unbound.
+        The column the index was obtained through, binding the wrapper to it
+        (see :class:`SearchIndex`) — a column dataset, or a list column group.
+        None leaves it unbound.
     """
     kind = indexes.index_kind(dataset)
     if kind == KIND_CHUNK_MINMAX:

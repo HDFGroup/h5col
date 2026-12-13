@@ -17,6 +17,7 @@ from h5col import (
     ConformanceError,
     LeafValuesSpec,
     ListColumnSpec,
+    NestedListSpec,
     ObjectReferenceError,
     SchemaError,
     SearchIndex,
@@ -814,9 +815,17 @@ class TestReviewRegressions:
         with pytest.raises(ConformanceError, match="data-bearing"):
             si.prune("<", 10)
 
-    def test_list_column_must_not_carry_search_index_list(
+    def test_list_column_may_carry_an_empty_search_index_list(
         self, h5file: h5py.File
     ) -> None:
+        # Rule 14 is phrased per reference — a list column carries the
+        # attribute only when "every search-index dataset it references" is of
+        # a kind declared for list columns. Referencing none satisfies that
+        # vacuously, as it does for rule 4 on a column dataset, which h5col
+        # has always accepted. The convention reads an empty reference array
+        # as absence elsewhere too: producers "MAY equivalently write
+        # INDEX_COLUMNS as an empty 1-D object-reference array", which
+        # consumers "MUST treat as semantically identical" to omitting it.
         t = Table.create(
             h5file.create_group("t"),
             [ListColumnSpec(name="r", values=LeafValuesSpec(dtype="f4"))],
@@ -824,7 +833,61 @@ class TestReviewRegressions:
         t["r"].group.attrs.create(
             ATTR_SEARCH_INDEX_LIST, np.array([], dtype=h5py.ref_dtype)
         )
-        with pytest.raises(ConformanceError, match="list column"):
+        t.validate()
+
+    def test_list_column_must_not_reference_a_h5col_kind(
+        self, h5file: h5py.File, hand_built_index: Any
+    ) -> None:
+        # None of the four kinds H5Col defines describes a list column, and no
+        # layered specification may redefine one, so this is refused whatever
+        # the table follows.
+        t = Table.create(
+            h5file.create_group("t"),
+            [ListColumnSpec(name="r", values=LeafValuesSpec(dtype="f4"))],
+        )
+        t.append({"r": [[1.0], [2.0, 3.0]]})
+        index = hand_built_index(t, "r__minmax", "CHUNK_MINMAX")
+        references.append_ref_to_array_attr(
+            t["r"].group, ATTR_SEARCH_INDEX_LIST, index
+        )
+        with pytest.raises(ConformanceError, match="none of the kinds H5Col"):
+            t.validate()
+
+    def test_a_list_column_index_needs_a_specification_that_declares_it(
+        self, h5file: h5py.File, hand_built_index: Any
+    ) -> None:
+        # An unrecognized kind on a table that follows nothing: no
+        # specification declares it for list columns, so rule 14 is violated.
+        t = Table.create(
+            h5file.create_group("t"),
+            [ListColumnSpec(name="r", values=LeafValuesSpec(dtype="f4"))],
+        )
+        t.append({"r": [[1.0], [2.0, 3.0]]})
+        index = hand_built_index(t, "r__sketch", "EXAMPLE_SKETCH")
+        references.append_ref_to_array_attr(
+            t["r"].group, ATTR_SEARCH_INDEX_LIST, index
+        )
+        with pytest.raises(ConformanceError, match="no specification this table"):
+            t.validate()
+
+    def test_a_nested_group_must_not_carry_search_index_list(
+        self, h5file: h5py.File
+    ) -> None:
+        # Groups inside a list column are its encoding, not columns of the
+        # table, whatever the table follows.
+        t = Table.create(
+            h5file.create_group("t"),
+            [
+                ListColumnSpec(
+                    name="r",
+                    values=NestedListSpec(values=LeafValuesSpec(dtype="f4")),
+                )
+            ],
+        )
+        t["r"].group["VALUES"].attrs.create(
+            ATTR_SEARCH_INDEX_LIST, np.array([], dtype=h5py.ref_dtype)
+        )
+        with pytest.raises(ConformanceError, match="encoding"):
             t.validate()
 
     def test_append_ref_failure_leaves_existing_refs(self, h5file: h5py.File) -> None:
@@ -1094,3 +1157,165 @@ class Test4bReviewRegressions:
         references.append_ref_to_array_attr(z, ATTR_SEARCH_INDEX_LIST, mm)
         with pytest.raises(ConformanceError, match="order"):
             t.validate()
+
+
+class TestListColumnIndexRobustness:
+    """Paths a non-conformant file reaches that ``validate`` does not guard."""
+
+    def _table(self, h5file: h5py.File) -> Table:
+        t = Table.create(
+            h5file.create_group("t"),
+            [
+                ColumnSpec(name="x", dtype="i4"),
+                ListColumnSpec(name="r", values=LeafValuesSpec(dtype="f4")),
+            ],
+        )
+        t.append({"x": [1, 2, 1, 2], "r": [[1.0], [2.0], [], [3.0, 4.0]]})
+        return t
+
+    def test_refreshing_skips_an_index_a_list_column_claims(
+        self, h5file: h5py.File
+    ) -> None:
+        # Not a conformant file — rule 14 forbids a list column referencing a
+        # CHUNK_MINMAX index — but refresh_all_indexes never runs rule 14, so
+        # it meets the column as a group and must skip it rather than reach
+        # for a dtype the group has not got.
+        t = self._table(h5file)
+        index = t.add_search_index("x", "CHUNK_MINMAX").dataset
+        del t["x"].dataset.attrs[ATTR_SEARCH_INDEX_LIST]
+        references.append_ref_to_array_attr(
+            t["r"].group, ATTR_SEARCH_INDEX_LIST, index
+        )
+        t.append({"x": [3], "r": [[5.0]]})  # the index is now stale
+        assert not t.search_indexes["x__chunk_minmax"].is_valid
+        assert t.refresh_indexes() == 0
+
+    def test_a_reference_to_an_accompanying_dataset_is_rule_4s_to_report(
+        self, h5file: h5py.File
+    ) -> None:
+        # A BITMAP's VALUES dataset carries no KIND, so it is vouched for and
+        # survives rule 3. A list column pointing at it is wrong, but it is
+        # wrong because the target is not a search index — rule 14 has no
+        # kind to judge and must leave the message to rule 4.
+        t = self._table(h5file)
+        t.add_search_index("x", "BITMAP")
+        values = t.group[f"{GROUP_SEARCH_INDEXES}/x__bitmap_values"]
+        references.append_ref_to_array_attr(
+            t["r"].group, ATTR_SEARCH_INDEX_LIST, values
+        )
+        with pytest.raises(ConformanceError, match="is not a search-index dataset"):
+            t.validate()
+
+
+class TestListColumnIndexEdges:
+    """Rule 14 cases the main tests do not reach."""
+
+    def _list_table(self, h5file: h5py.File, values: Any = None) -> Table:
+        t = Table.create(
+            h5file.create_group("t"),
+            [
+                ListColumnSpec(
+                    name="r", values=values or LeafValuesSpec(dtype="f4")
+                )
+            ],
+        )
+        return t
+
+    def test_chunk_bloom_is_refused_like_the_other_three(
+        self, h5file: h5py.File, hand_built_index: Any
+    ) -> None:
+        # CHUNK_BLOOM is the one H5Col kind this implementation does not
+        # build, so only rule 14's own check stands between it and a list
+        # column.
+        t = self._list_table(h5file)
+        t.append({"r": [[1.0], [2.0]]})
+        index = hand_built_index(t, "r__bloom", "CHUNK_BLOOM")
+        references.append_ref_to_array_attr(
+            t["r"].group, ATTR_SEARCH_INDEX_LIST, index
+        )
+        with pytest.raises(ConformanceError, match="none of the kinds H5Col"):
+            t.validate()
+
+    def test_a_deeply_nested_group_is_found(self, h5file: h5py.File) -> None:
+        # Two levels down, so the walk has to recurse to see it.
+        t = self._list_table(
+            h5file,
+            NestedListSpec(values=NestedListSpec(values=LeafValuesSpec(dtype="f4"))),
+        )
+        t.group["r/VALUES/VALUES"].attrs.create(
+            ATTR_SEARCH_INDEX_LIST, np.array([], dtype=h5py.ref_dtype)
+        )
+        with pytest.raises(ConformanceError, match="encoding"):
+            t.validate()
+
+    def test_a_nested_dataset_is_found_too(self, h5file: h5py.File) -> None:
+        # A member dataset is as much part of the column's encoding as a
+        # nested level is.
+        t = self._list_table(h5file)
+        t.group["r/OFFSETS"].attrs.create(
+            ATTR_SEARCH_INDEX_LIST, np.array([], dtype=h5py.ref_dtype)
+        )
+        with pytest.raises(ConformanceError, match="encoding"):
+            t.validate()
+
+    def test_a_kind_that_does_not_decode_is_malformed(
+        self, h5file: h5py.File
+    ) -> None:
+        # KIND is a fixed-length ASCII string. Bytes that are not ASCII do not
+        # become a kind just by being stored in one.
+        t = self._list_table(h5file)
+        t.append({"r": [[1.0], [2.0]]})
+        indexes.ensure_generation(t.group)
+        si = t.group.require_group(GROUP_SEARCH_INDEXES)
+        ds = si.create_dataset("r__raw", data=np.zeros(1, dtype="u8"))
+        tid = h5t.C_S1.copy()
+        tid.set_size(2)
+        tid.set_strpad(h5t.STR_NULLPAD)
+        tid.set_cset(h5t.CSET_ASCII)
+        space = h5py.h5s.create(h5py.h5s.SCALAR)
+        attr = h5py.h5a.create(ds.id, ATTR_KIND.encode(), tid, space)
+        attr.write(np.array(b"\xc3\x28", dtype="|S2"))
+        write_uint64_attr(
+            ds, ATTR_SOURCE_GENERATION, indexes.table_generation(t.group)
+        )
+        write_uint64_attr(ds, ATTR_SOURCE_NROWS, t.nrows)
+        references.append_ref_to_array_attr(
+            t["r"].group, ATTR_SEARCH_INDEX_LIST, ds
+        )
+        with pytest.raises(ConformanceError, match="does not decode"):
+            t.validate()
+
+    def _claimed_table(self, h5file: h5py.File, also_from_list: bool) -> Table:
+        t = Table.create(
+            h5file.create_group("t"),
+            [
+                ColumnSpec(name="x", dtype="i4"),
+                ListColumnSpec(name="r", values=LeafValuesSpec(dtype="f4")),
+            ],
+        )
+        t.append({"x": [1, 2], "r": [[1.0], [2.0]]})
+        index = t.add_search_index("x", "CHUNK_MINMAX").dataset
+        if also_from_list:
+            references.append_ref_to_array_attr(
+                t["r"].group, ATTR_SEARCH_INDEX_LIST, index
+            )
+        t.append({"x": [3], "r": [[3.0]]}, maintain_indexes=True)
+        return t
+
+    def test_a_maintained_append_rebuilds_a_singly_claimed_index(
+        self, h5file: h5py.File
+    ) -> None:
+        # The control for the test below: with x the only claimant, the
+        # maintained append does rebuild, so a stale index there means
+        # something stopped it.
+        t = self._claimed_table(h5file, also_from_list=False)
+        assert t.search_indexes["x__chunk_minmax"].is_valid
+
+    def test_an_index_two_shapes_claim_is_not_rebuilt_on_append(
+        self, h5file: h5py.File
+    ) -> None:
+        # The maintained-append path counts claims so it never rebuilds an
+        # index with no single column to rebuild against. That count has to
+        # see a list column's claim too, or the protection has a hole.
+        t = self._claimed_table(h5file, also_from_list=True)
+        assert not t.search_indexes["x__chunk_minmax"].is_valid

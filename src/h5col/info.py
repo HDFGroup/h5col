@@ -264,7 +264,7 @@ def _column_info(column: Any, table: Table, *, storage: bool, full: bool) -> Col
             nullable=_quietly(lambda: column.nullable),
             storage=measured,
             parts=parts,
-            indexes=(),
+            indexes=_index_infos(column),
         )
 
     dataset = column.dataset
