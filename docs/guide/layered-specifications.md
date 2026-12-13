@@ -105,24 +105,19 @@ These checks read the marker off the group as each object is written, so write
 the marker **before** you create the columns:
 
 ```python
-import numpy as np
-from h5col import ascii_token_dtype
+from h5col.attrs import write_ascii_token_attr
 
-revision = "1.0"
-group.attrs.create(
-    "EXAMPLE_VERSION",
-    np.array(revision.encode("ascii"), dtype=ascii_token_dtype(revision)),
-)
+write_ascii_token_attr(group, "EXAMPLE_VERSION", "1.0")
 table = Table.create(group, columns)
 ```
 
-{func}`~h5col.ascii_token_dtype` is what sizes the attribute: a reserved token
-is a fixed-length ASCII string one byte longer than its value, leaving room for
-the terminator, and that is how H5Col's own `CLASS` and `VERSION` are written.
-`attrs.create(name, np.bytes_(b"1.0"))` leaves the byte off and
-`attrs[name] = "1.0"` writes a variable-length UTF-8 string instead. Both read
-back, but neither matches the way every other reserved token in the file is
-spelled.
+{func}`~h5col.attrs.write_ascii_token_attr` writes the marker the way H5Col
+writes its own `CLASS` and `VERSION`: a fixed-length ASCII string one byte
+longer than its value, leaving room for the terminator. The default h5py
+approaches miss — `attrs.create(name, np.bytes_(b"1.0"))` leaves the byte
+off, and `attrs[name] = "1.0"` writes a variable-length UTF-8 string. Either
+reads back, but neither matches the way every other reserved token in the file
+is spelled.
 
 A marker added afterwards does not reach back: names already written are not
 re-checked, and {meth}`~h5col.Table.validate` does not check producer names
@@ -197,6 +192,97 @@ several markers only when no two of those specifications define the same kind.
 {func}`~h5col.layers.list_column_kinds` and
 {func}`~h5col.layers.unregistered_markers` answer the two questions directly
 for a given table group.
+
+## Writing your specification's own objects
+
+A layered specification puts the same kinds of objects into a table that H5Col
+does: columns, search indexes, and attributes. `h5col` gives you the machinery
+it uses for its own, so that yours come out the same way.
+
+### Columns
+
+Data your specification adds for each row is a column, like every other column
+in the table. It can be of any type `h5col` supports — numeric, boolean,
+string, categorical, list, or reference — and you create it the way you create
+any column: list it with the others in {meth}`~h5col.Table.create`, or add it
+later with {meth}`~h5col.Table.add_column`.
+
+```python
+from h5col import ColumnSpec, FilterPipeline, from_name
+
+table.add_column(
+    ColumnSpec(
+        name="weights",
+        dtype="f4",
+        fill_value=float("nan"),
+        filters=FilterPipeline(["shuffle", from_name("zstd")]),
+    )
+)
+```
+
+Going through the table is critically important because a column is more than
+its dataset. Besides creating the dataset, `add_column` lists the new column in
+the table's `column-order` and grows it to the table's row count, so that every
+existing row reads as the fill value. A column dataset made any other way — with
+h5py, or with {func}`~h5col.datasets.create_column_dataset` below — is still a
+column of the table, but that bookkeeping is then yours to do. Leave it undone
+and {meth}`~h5col.Table.validate` reports the table as broken, because the
+column is missing from `column-order` or its length differs from the other
+columns'.
+
+`add_column` refuses a boolean or a list column once the table has rows, since
+neither has a way to mark the rows that came before it as missing. Create
+those with the table, in `Table.create`.
+
+### Attributes
+
+{mod}`h5col.attrs` writes and reads each attribute shape H5Col uses, e.g.,
+reserved tokens, UTF-8 strings, scalar `uint64` values, the boolean enumeration,
+with the datatype H5Col specifies rather than whatever h5py defaults are:
+
+```python
+from h5col.attrs import write_utf8_attr
+
+column = table["weights"]
+write_utf8_attr(column.dataset, "example_detail", "sensor housing B")
+column.dataset.attrs.create("EXAMPLE_SCALE", 0.1)
+```
+
+`EXAMPLE_SCALE` is a plain number, and h5py already stores one of those the
+way H5Col expects, so it needs no helper.
+
+Write your specification's attributes this way, after the object exists. A
+column's own `attributes=` argument will not take them: in a table carrying
+your marker it refuses the attribute names your specification defines.
+
+### Search indexes
+
+An index your specification defines is a search index like H5Col's own: a
+dataset in the table's `SEARCH_INDEXES` group, carrying a `KIND` that says
+what it is and the two validity tokens, and listed in the indexed column's
+`SEARCH_INDEX_LIST`. {meth}`~h5col.Table.add_search_index` builds only the
+kinds H5Col defines, so an index of a kind your specification defines is
+yours to put together, from the same parts: its dataset from
+{func}`~h5col.datasets.create_column_dataset`, its attributes from
+{mod}`h5col.attrs`.
+
+H5Col chunks its own index datasets at a fixed 64 KiB, far smaller than its
+columns, because several of them grow with the number of chunks in the column
+rather than with its rows. Pass `default_chunk_bytes=indexes.INDEX_CHUNK_BYTES`
+when you create yours to size them the same way.
+
+A dataset that accompanies an index carries no `KIND`. h5col recognises one
+only when a search index refers to it through an attribute named `VALUES`, the
+name H5Col's own `BITMAP` uses; any other dataset without a `KIND` in
+`SEARCH_INDEXES` makes {meth}`~h5col.Table.validate` fail. Name the link
+`VALUES` and h5col will accept it.
+
+### Datasets that are not columns
+
+{func}`~h5col.datasets.create_column_dataset` is what `Table.create` and
+`add_column` use to build every column. Call it yourself for a growable rank-1
+dataset that is not one of the table's columns: an index dataset, as above, or
+a dataset inside a group your specification defines.
 
 ## What h5col will not do
 

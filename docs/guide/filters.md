@@ -131,8 +131,12 @@ Chunks are the unit of I/O, of filtering, and of
 row count in its spec.
 
 When `chunks` is omitted, this implementation picks a chunk size aimed at large
-tables: a few mebibytes per chunk (2–8 MiB, scaled to the dataset chunk cache),
-so scans stream efficiently. Two situations call for an explicit value:
+tables: a few mebibytes per chunk, so scans stream efficiently. The target is
+half the file's raw-data chunk cache, held between 2 and 8 MiB, which means
+opening the file with a bigger cache gets you more cached chunks.
+{func}`h5col.datasets.target_chunk_bytes` computes it, and
+{func}`h5col.datasets.default_chunk_len` turns it into rows for a given
+datatype. Two situations call for an explicit value:
 
 - Small tables. A small table with an auto-sized, million-element
   chunk allocates the whole chunk on disk regardless — a 265-row lookup table

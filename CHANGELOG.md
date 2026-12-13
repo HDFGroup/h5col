@@ -49,6 +49,28 @@ to follow [Semantic Versioning](https://semver.org/).
   attributes in the same shapes, including its `<PREFIX>_VERSION` marker, which
   `h5col` will never write for it.
 
+- **`h5col.datasets`: creating datasets the way H5Col creates columns is
+  public.** `create_column_dataset` builds a rank-1 dataset that grows along its
+  only axis, chunked, with a user-defined fill value and a filter pipeline kept
+  in the order given — through the low-level dataset-creation property list,
+  since h5py's high-level `create_dataset` holds only one compressor and orders
+  filters itself, and with the fixed-length string fill value stored as its
+  characters rather than as a pointer. `extend_to` grows one. The default chunk
+  policy is public alongside: `target_chunk_bytes`, `default_chunk_len`, and the
+  constants `MIN_CHUNK_BYTES`, `MAX_CHUNK_BYTES` and `CACHE_FRACTION`.
+
+  Columns, including those a specification layered on H5Col defines, are still
+  added through `Table.create` and `Table.add_column`, which also record the
+  column in the table. `create_column_dataset` is for a growable dataset that is
+  not a column, such as the dataset of a search index whose kind a layered
+  specification defines. It applies the same default chunk size as columns get
+  unless asked for another, and exactly the fill value and filters passed in.
+  The datatype may be given as a string such as `"f4"`, as h5py's own
+  `create_dataset` allows, and a chunk size or initial length that is not a
+  usable whole number of rows is refused with a `SchemaError` that says so. With
+  this and `h5col.attrs`, nothing in the example notebooks imports from a
+  private module any more.
+
 - **A list column can carry a search index.** None of the four kinds H5Col
   defines describes a list column, so this needs a table following a layered
   specification that declares a kind for list columns. `validate()` now checks
@@ -76,6 +98,21 @@ to follow [Semantic Versioning](https://semver.org/).
   has that index left alone rather than rebuilt against one of them.
 
 ### Fixed
+
+- **A column's fill value is no longer changed silently on the way into the
+  file.** NumPy converts a value to the column's datatype without complaint, so
+  an `int8` column given a fill of 300 stored 44, an integer column given 1.7
+  stored 1, and a list stored only its first element. The fill marks a missing
+  row, so every genuine row holding the changed value then read back as
+  missing. `Table.create` and `add_column` now raise `FillValueError` for a fill
+  that cannot be stored exactly: an integer out of range or with a fraction, a
+  float that would overflow to infinity, an opaque value of the wrong width, or
+  anything that is not a single value. A float fill may still round to the
+  nearest value the column can hold, as a float always does.
+
+- **A string fill value containing a NUL byte is refused.** HDF5 kept only the
+  part before the NUL, so the stored fill no longer matched the same value
+  written as a row. It now raises `FillValueError`.
 
 - **`attrs.read_uint64_attr` answers `None` for a non-scalar attribute**
   instead of raising `TypeError`. A caller asking a possibly-malformed file for

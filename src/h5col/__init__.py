@@ -16,6 +16,7 @@ import hdf5plugin as _hdf5plugin  # noqa: F401
 
 from . import (
     attrs,
+    datasets,
     indexes,
     info,
     layers,
@@ -85,6 +86,7 @@ __all__ = [
     "__version__",
     # submodules
     "attrs",
+    "datasets",
     "indexes",
     "info",
     "layers",

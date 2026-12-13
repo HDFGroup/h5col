@@ -696,7 +696,7 @@ def test_selection_read_narrows_a_list_column(h5file: h5py.File) -> None:
 # foreign tool might leave one: the VALUES dataset rebuilt without one.
 # --------------------------------------------------------------------------- #
 def _leaf_without_a_fill(h5file: h5py.File, dtype: Any) -> Table:
-    from h5col._hdf5 import create_column_dataset
+    from h5col.datasets import create_column_dataset
     from h5col.reserved import MEMBER_VALUES
 
     table = Table.create(

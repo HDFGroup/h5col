@@ -1,5 +1,12 @@
 # Typed attributes
 
+```{eval-rst}
+.. py:module:: h5col.attrs
+
+.. versionadded:: 0.6.0
+   Previously internal, in a private module.
+```
+
 H5Col gives several of its attributes a particular HDF5 datatype rather than
 leaving it to whatever h5py infers. A reserved token such as `CLASS` is a
 scalar fixed-length ASCII string sized to its value plus a terminator; a row

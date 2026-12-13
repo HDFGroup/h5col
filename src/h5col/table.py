@@ -16,8 +16,6 @@ import numpy as np
 
 from . import arrow, categorical, indexes, info, layers, lists, query, references
 from ._hdf5 import (
-    create_column_dataset,
-    extend_to,
     prepare_column_data,
     substitute_fill_for_none,
 )
@@ -33,6 +31,7 @@ from .attrs import (
 )
 from .booleans import bool_dtype, is_bool_dtype
 from .column import Column
+from .datasets import create_column_dataset, extend_to
 from .exceptions import ConformanceError, SchemaError, VersionError
 from .info import TableInfo
 from .listcolumn import ListColumn

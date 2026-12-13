@@ -25,16 +25,13 @@ import h5py
 import numpy as np
 
 from . import layers, missing
-from ._hdf5 import (
-    create_column_dataset,
-    extend_to,
-)
 from .attrs import (
     read_str_attr,
     write_ascii_token_attr,
     write_utf8_attr,
 )
 from .booleans import bool_dtype, decode_bool, encode_bool, is_bool_dtype
+from .datasets import create_column_dataset, extend_to
 from .exceptions import ConformanceError, SchemaError
 from .missing import recommended_fill, validate_fill_outside_range
 from .reserved import (

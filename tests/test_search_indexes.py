@@ -27,13 +27,11 @@ from h5col import (
     indexes,
     references,
 )
-from h5col._hdf5 import (
-    extend_to,
-)
 from h5col.attrs import (
     write_ascii_token_attr,
     write_uint64_attr,
 )
+from h5col.datasets import extend_to
 from h5col.reserved import (
     ATTR_GENERATION,
     ATTR_KIND,

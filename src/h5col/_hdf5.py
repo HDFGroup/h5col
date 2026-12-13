@@ -1,209 +1,22 @@
-"""Internal low-level HDF5 helpers shared by the table and column layers.
+"""Internal helpers for reading rows out of a column and preparing rows to write.
 
-Not part of the public API. These wrap the awkward corners of h5py: creating a
-rank-1 appendable column dataset with a correct fill value and filter pipeline,
-extending it, and gathering scattered rows out of it.
+Not part of the public API: normalizing a scattered row selection, gathering
+those rows chunk by chunk, and turning a producer's values into what a column
+of a given datatype stores. Creating datasets is public, in
+:mod:`h5col.datasets`, and so are the typed attribute helpers, in
+:mod:`h5col.attrs`.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-import h5py
 import numpy as np
-from h5py import h5d, h5p, h5s, h5t
 
 from .booleans import encode_bool, is_bool_dtype
 from .exceptions import SchemaError
-from .filters import FilterPipeline
 from .missing import masked_to_none
 from .strings import FixedString
-
-# Default (uncompressed) chunk-size policy. H5Col columns are write-once /
-# read-often and frequently cloud-hosted, so chunks should be large: fewer chunks
-# (less metadata), better compression, and fewer/larger object-store reads. The
-# target scales with the file's raw-data chunk cache — which is per-dataset and
-# defaults to 8 MiB on HDF5 >= 2.0 (1 MiB before) — so a bigger cache yields
-# bigger chunks, clamped to stay friendly to readers that open with the default
-# cache. An explicit chunk shape or ``default_chunk_bytes`` always overrides this.
-MIN_CHUNK_BYTES = 2 << 20  # 2 MiB floor
-MAX_CHUNK_BYTES = 8 << 20  # cap a modern default chunk cache
-CACHE_FRACTION = 0.5  # aim for ~2 chunks resident per dataset
-
-
-def _file_chunk_cache_bytes(group: Any) -> int:
-    """The file's default raw-data chunk cache size (``rdcc_nbytes``), in bytes.
-
-    Parameters
-    ----------
-    group:
-        Any object in the file of interest. Only its file's access property
-        list is read. Anything that fails to yield a cache size — an object
-        with no reachable file among them — falls back to
-        ``MIN_CHUNK_BYTES``.
-    """
-    try:
-        return int(group.file.id.get_access_plist().get_cache()[2])
-    except Exception:
-        return MIN_CHUNK_BYTES
-
-
-def target_chunk_bytes(group: Any, override: int | None = None) -> int:
-    """Uncompressed bytes to target for one default chunk.
-
-    An explicit *override* (``Table.create(default_chunk_bytes=...)``) is used as
-    given. Otherwise the target is ``CACHE_FRACTION`` of the file's chunk cache,
-    clamped to ``[MIN_CHUNK_BYTES, MAX_CHUNK_BYTES]``.
-
-    Parameters
-    ----------
-    group:
-        Any object in the destination file. Only its file's chunk-cache
-        setting is read.
-    override:
-        An explicit target in bytes, used as given (floored at one byte). None
-        derives one from the cache.
-    """
-    if override is not None:
-        return max(1, int(override))
-    scaled = _file_chunk_cache_bytes(group) * CACHE_FRACTION
-    return int(min(MAX_CHUNK_BYTES, max(MIN_CHUNK_BYTES, scaled)))
-
-
-def default_chunk_len(
-    dtype: Any, group: Any, default_chunk_bytes: int | None = None
-) -> int:
-    """Rows per chunk for a column of *dtype* under the default chunk policy.
-
-    Parameters
-    ----------
-    dtype:
-        The column's datatype, whose itemsize divides the byte target.
-    group:
-        Any object in the destination file, passed on to
-        :func:`target_chunk_bytes`.
-    default_chunk_bytes:
-        An explicit byte target for one chunk, or None for the default policy.
-    """
-    itemsize = max(1, int(np.dtype(dtype).itemsize))
-    return max(1, target_chunk_bytes(group, default_chunk_bytes) // itemsize)
-
-
-def _fill_array(fill_value: Any, dtype: Any) -> np.ndarray:
-    """The fill value in the form HDF5 stores into a *dtype* dataset correctly.
-
-    Most datatypes take the value as-is. A fixed-length string has to be handed
-    over as a *variable*-length string and left for HDF5 to convert when the
-    dataset is created, which is what h5py's own high-level creation path does.
-    Passing a ``|S`` value straight to ``set_fill_value`` looks like it works
-    and does not: h5py builds the HDF5 type from the NumPy dtype and passes the
-    buffer through unconverted, so what lands in the file is a pointer rather
-    than the characters. h5py pull request 2964 fixes that. This conversion can
-    go once H5Col's oldest supported h5py carries the fix.
-
-    Parameters
-    ----------
-    fill_value:
-        The value marking a missing row. A string column's fill is encoded with
-        the column's own encoding and measured against its byte budget.
-    dtype:
-        The column's datatype, which the value has to be storable as.
-
-    Raises
-    ------
-    OversizedStringError
-        If a string column's fill value does not fit the column's width. HDF5
-        would otherwise truncate it to fit without saying so.
-    """
-    if FixedString.is_fixed_string(dtype):
-        text = FixedString.from_dtype(dtype)
-        raw = text.encode_scalar(fill_value)
-        return np.array(raw, dtype=h5py.string_dtype(encoding=text.encoding))
-    return np.asarray(fill_value, dtype=dtype)
-
-
-def create_column_dataset(
-    group: Any,
-    name: str,
-    dtype: Any,
-    *,
-    chunks: int | tuple[int, ...] | None = None,
-    fill_value: Any = None,
-    filters: FilterPipeline | None = None,
-    initial_len: int = 0,
-    default_chunk_bytes: int | None = None,
-) -> Any:
-    """Create a rank-1, unlimited-along-axis-0 column dataset.
-
-    ``fill_value=None`` means no user-defined fill (used for boolean columns,
-    which H5Col forbids from declaring one).
-
-    Every column, whatever its datatype, is built through the low-level
-    dataset-creation property list. That is what lets a column keep the filter
-    pipeline it was given: the filters stay in the declared order, each one
-    keeps its optional flag, and there is no limit on how many of them a
-    pipeline may hold.
-
-    Parameters
-    ----------
-    group:
-        The h5py group to create the dataset in.
-    name:
-        The dataset's link name within *group*.
-    dtype:
-        The column's datatype: numeric, the H5Col boolean enum, or a
-        fixed-length string.
-    chunks:
-        Rows per chunk, as an int or a 1-tuple. None sizes the chunk by the
-        default policy, see :func:`default_chunk_len`.
-    fill_value:
-        The value marking a missing row, or None for no user-defined fill.
-    filters:
-        The pipeline to apply, or None for an unfiltered dataset.
-    initial_len:
-        How many rows to create the dataset with; it grows from there.
-    default_chunk_bytes:
-        An explicit byte target for one chunk, used only when *chunks* is
-        None.
-
-    Raises
-    ------
-    OversizedStringError
-        If a string column's fill value is wider than the column.
-    """
-    chunk: tuple[int, ...]
-    if chunks is None:
-        chunk = (default_chunk_len(dtype, group, default_chunk_bytes),)
-    elif isinstance(chunks, int):
-        chunk = (chunks,)
-    else:
-        chunk = tuple(int(c) for c in chunks)
-
-    dcpl = h5p.create(h5p.DATASET_CREATE)
-    dcpl.set_chunk(chunk)
-    if fill_value is not None:
-        dcpl.set_fill_value(_fill_array(fill_value, dtype))
-    if filters is not None:
-        filters.apply(dcpl)  # preserves declared order + per-filter optional flags
-    space = h5s.create_simple((initial_len,), (h5s.UNLIMITED,))
-    tid = h5t.py_create(dtype, logical=True)
-    h5d.create(group.id, name.encode("utf-8"), tid, space, dcpl=dcpl)
-    return group[name]
-
-
-def extend_to(dataset: Any, new_len: int) -> None:
-    """Grow *dataset*'s first dimension to at least *new_len* rows.
-
-    Parameters
-    ----------
-    dataset:
-        A rank-1 dataset that is resizable along axis 0.
-    new_len:
-        The row count to reach. A dataset already that long is left alone, so
-        this never shrinks one.
-    """
-    if dataset.shape[0] < new_len:
-        dataset.resize((new_len,))
 
 
 def row_positions(rows: Any, nrows: int, name: str) -> np.ndarray:

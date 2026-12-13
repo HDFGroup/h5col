@@ -231,7 +231,7 @@ def test_oversized_string_fill_is_refused(h5file: h5py.File) -> None:
 def test_plain_numpy_string_fill_is_still_stored_wrongly_by_h5py() -> None:
     # Pins the h5py bug the conversion above works around, so that its fix
     # (h5py PR 2964) is noticed here rather than going unremarked: when this
-    # assertion starts failing, drop `_fill_array`'s string branch.
+    # assertion starts failing, drop `datasets._fill_array`'s string branch.
     dcpl = h5p.create(h5p.DATASET_CREATE)
     dcpl.set_fill_value(np.array(b"MISSING!", dtype="S8"))
     stored = np.zeros((), dtype="S8")

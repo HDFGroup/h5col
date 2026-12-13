@@ -23,6 +23,7 @@ indexes
 query
 layers
 attrs
+datasets
 exceptions
 modules
 ```
@@ -134,7 +135,8 @@ Layered specifications:
 ```
 
 If a layered specification needs to write h5col-style attributes, the available
-API is described on [their own page](attrs.md).
+API is described on [their own page](attrs.md). Creating datasets the way h5col
+creates columns has [a page too](datasets.md).
 
 The query layer:
 

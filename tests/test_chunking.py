@@ -15,7 +15,7 @@ from h5col import (
     Table,
     bool_dtype,
 )
-from h5col._hdf5 import MAX_CHUNK_BYTES, MIN_CHUNK_BYTES, target_chunk_bytes
+from h5col.datasets import MAX_CHUNK_BYTES, MIN_CHUNK_BYTES, target_chunk_bytes
 
 MiB = 1 << 20
 
