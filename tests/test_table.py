@@ -16,6 +16,8 @@ from h5col import (
     Filter,
     FilterPipeline,
     FixedString,
+    LeafValuesSpec,
+    ListColumnSpec,
     Shuffle,
     Table,
     bool_dtype,
@@ -411,3 +413,86 @@ def test_a_boolean_column_without_either_is_fine(h5file: h5py.File) -> None:
     table.append({"flag": [True, False]})
     table.validate(deep=True)
     assert table["flag"].fill_value is None
+
+
+class TestProducerAttributes:
+    """A spec's extra ``attributes`` reach every shape of column.
+
+    They used to be validated and then written only for a plain column
+    dataset, so a categorical or a list column accepted them and dropped them
+    without a word.
+    """
+
+    def test_a_plain_column_keeps_them(self, h5file: h5py.File) -> None:
+        t = Table.create(
+            h5file.create_group("t"),
+            [ColumnSpec(name="x", dtype="i4", attributes={"k": 1})],
+        )
+        assert t["x"].dataset.attrs["k"] == 1
+
+    def test_a_categorical_column_keeps_them(self, h5file: h5py.File) -> None:
+        t = Table.create(
+            h5file.create_group("t"),
+            [
+                ColumnSpec(
+                    name="c", dtype="i1", categories=["a", "b"], attributes={"k": 2}
+                )
+            ],
+        )
+        assert t["c"].dataset.attrs["k"] == 2
+
+    def test_a_list_column_keeps_them_on_its_group(self, h5file: h5py.File) -> None:
+        t = Table.create(
+            h5file.create_group("t"),
+            [
+                ListColumnSpec(
+                    name="r", values=LeafValuesSpec(dtype="f4"), attributes={"k": 3}
+                )
+            ],
+        )
+        assert t["r"].group.attrs["k"] == 3
+
+    def test_add_column_keeps_them_too(self, h5file: h5py.File) -> None:
+        # The other entry point into column creation.
+        t = Table.create(
+            h5file.create_group("t"), [ColumnSpec(name="x", dtype="i4")]
+        )
+        cat = t.add_column(
+            ColumnSpec(name="c", dtype="i1", categories=["a"], attributes={"k": 4})
+        )
+        lst = t.add_column(
+            ListColumnSpec(
+                name="r", values=LeafValuesSpec(dtype="f4"), attributes={"k": 5}
+            )
+        )
+        assert cat.dataset.attrs["k"] == 4
+        assert lst.group.attrs["k"] == 5
+
+    def test_they_survive_an_append_and_validate(self, h5file: h5py.File) -> None:
+        t = Table.create(
+            h5file.create_group("t"),
+            [
+                ColumnSpec(name="c", dtype="i1", categories=["a"], attributes={"k": 6}),
+                ListColumnSpec(
+                    name="r", values=LeafValuesSpec(dtype="f4"), attributes={"k": 7}
+                ),
+            ],
+        )
+        t.append({"c": ["a"], "r": [[1.0]]})
+        t.validate()
+        assert t["c"].dataset.attrs["k"] == 6
+        assert t["r"].group.attrs["k"] == 7
+
+    def test_a_reserved_name_is_still_refused_for_every_shape(
+        self, h5file: h5py.File
+    ) -> None:
+        # Writing them from one place must not have loosened the name check.
+        for spec in (
+            ColumnSpec(name="x", dtype="i4", attributes={"NROWS": 1}),
+            ColumnSpec(name="c", dtype="i1", categories=["a"], attributes={"NROWS": 1}),
+            ListColumnSpec(
+                name="r", values=LeafValuesSpec(dtype="f4"), attributes={"NROWS": 1}
+            ),
+        ):
+            with pytest.raises(ReservedNameError):
+                Table.create(h5file.create_group(f"t_{spec.name}"), [spec])

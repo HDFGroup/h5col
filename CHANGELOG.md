@@ -64,6 +64,15 @@ to follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A column spec's extra `attributes` now reach a categorical or a list
+  column.** They were validated against the reserved names and then written
+  only for a plain column dataset, so passing `attributes=` with a
+  `ListColumnSpec`, or with a `ColumnSpec` that declares `categories`, accepted
+  the names but silently discarded their values. A list column's go on its
+  group, beside `CLASS` and `KIND`; a categorical column's go on its dataset.
+  Column creation now has a single exit that writes them for every shape of
+  column, so the three cannot drift apart again.
+
 - **A `KIND` attribute that does not decode as text is now reported as
   malformed** instead of passing validation as an unknown kind. `KIND` names a
   search-index family, and bytes that cannot be read as text name nothing.

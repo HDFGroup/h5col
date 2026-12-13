@@ -386,48 +386,54 @@ class Table:
             handling below applies to it. A categorical
             :class:`~h5col.specs.ColumnSpec` goes to
             :meth:`_create_categorical_column`. Any other one supplies the
-            dtype, chunking, filters, fill value, and the optional attributes
-            written on the dataset.
+            dtype, chunking, filters and fill value. Whichever shape it is,
+            the spec's extra ``attributes`` are written on the object this
+            returns — the dataset for a column dataset, the group for a list
+            column.
         default_chunk_bytes:
             A byte target for one chunk, used only when ``col.chunks`` is None.
         """
         if isinstance(col, ListColumnSpec):
-            return lists.create_list_column(
+            obj = lists.create_list_column(
                 group, col, default_chunk_bytes=default_chunk_bytes
             )
+        else:
+            name = validate_column_name(col.name, layers.reserved_names(group))
+            dtype = col.resolved_dtype()
+            if col.is_categorical:
+                obj = Table._create_categorical_column(
+                    group, col, name, dtype, default_chunk_bytes=default_chunk_bytes
+                )
+            else:
+                fill = Table._checked_fill(col)
+                obj = create_column_dataset(
+                    group,
+                    name,
+                    dtype,
+                    chunks=col.chunks,
+                    fill_value=fill,
+                    filters=col.filters,
+                    default_chunk_bytes=default_chunk_bytes,
+                )
+                if col.valid_min is not None:
+                    obj.attrs.create(
+                        ATTR_VALID_MIN, np.asarray(col.valid_min, dtype=dtype)
+                    )
+                if col.valid_max is not None:
+                    obj.attrs.create(
+                        ATTR_VALID_MAX, np.asarray(col.valid_max, dtype=dtype)
+                    )
+                if col.units is not None:
+                    write_utf8_attr(obj, ATTR_UNITS, col.units)
+                if col.units_vocabulary is not None:
+                    write_utf8_attr(obj, ATTR_UNITS_VOCABULARY, col.units_vocabulary)
+                if col.description is not None:
+                    write_utf8_attr(obj, ATTR_DESCRIPTION, col.description)
 
-        name = validate_column_name(col.name, layers.reserved_names(group))
-        dtype = col.resolved_dtype()
-
-        if col.is_categorical:
-            return Table._create_categorical_column(
-                group, col, name, dtype, default_chunk_bytes=default_chunk_bytes
-            )
-
-        fill = Table._checked_fill(col)
-
-        ds = create_column_dataset(
-            group,
-            name,
-            dtype,
-            chunks=col.chunks,
-            fill_value=fill,
-            filters=col.filters,
-            default_chunk_bytes=default_chunk_bytes,
-        )
-
-        if col.valid_min is not None:
-            ds.attrs.create(ATTR_VALID_MIN, np.asarray(col.valid_min, dtype=dtype))
-        if col.valid_max is not None:
-            ds.attrs.create(ATTR_VALID_MAX, np.asarray(col.valid_max, dtype=dtype))
-        if col.units is not None:
-            write_utf8_attr(ds, ATTR_UNITS, col.units)
-        if col.units_vocabulary is not None:
-            write_utf8_attr(ds, ATTR_UNITS_VOCABULARY, col.units_vocabulary)
-        if col.description is not None:
-            write_utf8_attr(ds, ATTR_DESCRIPTION, col.description)
-        write_extra_attributes(ds, col.attributes)
-        return ds
+        # One exit for every shape of column, so a producer's attributes are
+        # written once for all of them.
+        write_extra_attributes(obj, col.attributes)
+        return obj
 
     @staticmethod
     def _create_categorical_column(
