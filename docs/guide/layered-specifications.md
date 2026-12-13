@@ -106,10 +106,23 @@ the marker **before** you create the columns:
 
 ```python
 import numpy as np
+from h5col import ascii_token_dtype
 
-group.attrs.create("EXAMPLE_VERSION", np.bytes_(b"1.0"))
+revision = "1.0"
+group.attrs.create(
+    "EXAMPLE_VERSION",
+    np.array(revision.encode("ascii"), dtype=ascii_token_dtype(revision)),
+)
 table = Table.create(group, columns)
 ```
+
+{func}`~h5col.ascii_token_dtype` is what sizes the attribute: a reserved token
+is a fixed-length ASCII string one byte longer than its value, leaving room for
+the terminator, and that is how H5Col's own `CLASS` and `VERSION` are written.
+`attrs.create(name, np.bytes_(b"1.0"))` leaves the byte off and
+`attrs[name] = "1.0"` writes a variable-length UTF-8 string instead. Both read
+back, but neither matches the way every other reserved token in the file is
+spelled.
 
 A marker added afterwards does not reach back: names already written are not
 re-checked, and {meth}`~h5col.Table.validate` does not check producer names
