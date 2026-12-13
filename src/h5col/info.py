@@ -122,6 +122,12 @@ class TableInfo:
     path: str
     nrows: int
     version: str | None = None
+    #: Specifications layered on H5Col that the table says it follows, as
+    #: ``(prefix, revision)`` pairs sorted by prefix. Everything the file
+    #: claims, including specifications h5col knows nothing about.
+    #:
+    #: .. versionadded:: 0.6.0
+    layered_heps: tuple[tuple[str, str], ...] = ()
     title: str | None = None
     description: str | None = None
     columns: tuple[ColumnInfo, ...] = ()
@@ -323,6 +329,7 @@ def gather(table: Table, *, storage: bool = False, full: bool = False) -> TableI
         path=_quietly(lambda: table.group.name, "?"),
         nrows=int(_quietly(lambda: table.nrows, 0)),
         version=_quietly(lambda: table.version),
+        layered_heps=tuple(sorted(_quietly(lambda: table.layered_heps, {}).items())),
         title=_quietly(lambda: table.title),
         description=_quietly(lambda: table.description),
         columns=columns,

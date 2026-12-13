@@ -44,6 +44,10 @@ table.build_index("total_amount", "SORTED_ROWS")
 table.build_index("tpep_pickup_datetime", "CHUNK_MINMAX")
 ```
 
+The column must be a column dataset — all three families answer a predicate by
+reading a column's values, and a list column holds lists, so building over one
+raises {class}`~h5col.SchemaError`. See [list columns](#indexes-over-list-columns), below.
+
 With the kind omitted, the choice is automatic: `BITMAP` for boolean and
 categorical columns, `CHUNK_MINMAX` for any other column this implementation can
 index (a column whose datatype no family supports raises
@@ -78,11 +82,17 @@ invalid tokens and fall back to scanning, so results stay correct. The plan
 from {meth}`Selection.explain() <h5col.Selection.explain>` will simply show
 `scan` where an index would have been used.
 
-When a batch of writes is done, one call rebuilds everything:
+When a batch of writes is done, one call rebuilds everything this package
+builds:
 
 ```python
 table.refresh_indexes()   # returns the number of indexes rebuilt
 ```
+
+An index over a list column is the exception — `h5col` did not build it and
+cannot rebuild it, so neither this nor `maintain_indexes=True` touches one. It
+goes stale on the first append and stays stale until whatever implements its
+kind rebuilds it. See [list columns](#indexes-over-list-columns), below.
 
 Writers that need indexes to remain valid through every append can pass
 `append(..., maintain_indexes=True)`, trading write speed for always-fresh
@@ -107,7 +117,13 @@ example, a float column held NaN when the index was built) answers `None`
 for a value it cannot prove, and the caller must fall back to a scan.
 Called on a stale index, all of these methods raise
 {class}`~h5col.StaleIndexError` — the silent fallback to scanning happens
-only in the query layer, which always has a correct alternative.
+only in the query layer, which always has a correct alternative. Called on an
+index bound to a list column, they raise {class}`~h5col.SchemaError`: there are
+no single values there for these families to read.
+
+{attr}`SearchIndex.column <h5col.SearchIndex.column>` answers with the column an
+index accelerates, which is a {class}`~h5col.Column` or, for the list-column
+case below, a {class}`~h5col.ListColumn`.
 
 ## Missing rows
 
@@ -116,6 +132,22 @@ preserve that rule exactly. Fill values and NaNs are segregated when an
 index is built, and `is_null()` / `is_valid()` predicates are answered from
 the missing-value mask, not from indexes. You never need to think about
 missing rows when deciding whether to index a column.
+
+(indexes-over-list-columns)=
+## List columns
+
+None of the four kinds the convention defines describes a list column — they
+summarize the values of a rank-1 dataset, and a list column's row value is a
+list. A list column can still carry a search index, but only of a kind defined
+by a [specification layered on H5Col](layered-specifications.md) that declares
+that kind for list columns.
+
+`h5col` implements no such specification, so it builds none of these. What it
+does is read them: {attr}`ListColumn.search_indexes
+<h5col.ListColumn.search_indexes>` reports what a list column references,
+{meth}`~h5col.Table.info` lists it, and {meth}`~h5col.Table.validate` checks
+that the table is entitled to it. Using one is for whatever implements the
+specification that defined its kind.
 
 ## Choosing, in one paragraph
 

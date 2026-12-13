@@ -6,6 +6,68 @@ to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Support for specifications layered on top of H5Col.** Another
+  specification can build on H5Col and give table groups meaning of its own. A
+  table says it follows one by carrying a marker attribute named
+  `<PREFIX>_VERSION`, and that marker is what scopes the specification's names:
+  a name it defines is reserved inside a table carrying its marker, and is an
+  ordinary name with no special meaning anywhere else.
+
+  `Table.layered_heps` reports every marker a table carries, including
+  specifications h5col knows nothing about. Listing what a table follows
+  without knowing any of them in advance is what the marker is for. `info()`
+  shows the same under *also follows*.
+
+  Describing one with `LayeredHEP` and registering it with `register_hep()` is
+  what lets h5col act on the scoping. In a table that follows the
+  specification, a column or a search-index dataset may no longer take one of
+  its names, and a producer attribute may no longer take one of its attribute
+  names. The checks run as each object is written, so the marker has to be on
+  the group before the columns are created. `h5col.layers` holds the rest —
+  `unregister_hep()`, `registered_heps()`, `marker_attributes()`,
+  `active_heps()`, `reserved_names()`, `reserved_attribute_names()`,
+  `list_column_kinds()` and `unregistered_markers()`.
+
+  h5col implements the framework and no particular specification built on it.
+  It never writes a marker attribute, and interprets nothing what a
+  specification defines beyond the scoping above. The new [layered
+  specifications](https://hdfgroup.github.io/h5col/guide/layered-specifications.html)
+  chapter covers it.
+
+- **A list column can carry a search index.** None of the four kinds H5Col
+  defines describes a list column, so this needs a table following a layered
+  specification that declares a kind for list columns. `validate()` now checks
+  the convention's rule for it: the list column must be a direct child of the
+  table group, every index it references must be of a declared kind, and a
+  group or dataset nested inside a list column may not carry
+  `SEARCH_INDEX_LIST` at all. A kind h5col cannot place is accepted when the
+  table carries a marker h5col has not been told about, since that
+  specification may well declare it. A kind a *registered* specification
+  defines is answered by that specification and gets no such benefit.
+
+  `ListColumn.search_indexes` reports what a list column references, `info()`
+  lists it, and `SearchIndex.column` answers with the `ListColumn`. Building
+  one is still refused — every kind h5col builds reads a column dataset.
+
+### Changed
+
+- **`indexes.find_index_column()` can answer with a list column group**, since
+  a list column may now claim an index. `indexes.column_datasets()` is
+  unchanged and still returns only column datasets. The new
+  `indexes.table_columns()` returns both shapes. `append(...,
+  maintain_indexes=True)` considers both when deciding which indexes it may
+  safely rebuild, so a file where a list column and a column dataset claim the
+  same index — which the convention forbids and `validate()` reports — still
+  has that index left alone rather than rebuilt against one of them.
+
+### Fixed
+
+- **A `KIND` attribute that does not decode as text is now reported as
+  malformed** instead of passing validation as an unknown kind. `KIND` names a
+  search-index family, and bytes that cannot be read as text name nothing.
+
 ### Removed
 
 - **`FilterPipeline.to_h5py_kwargs()`**, deprecated in 0.5.0. It mapped a

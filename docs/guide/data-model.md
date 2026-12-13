@@ -116,6 +116,12 @@ not take any of these as its name — {meth}`~h5col.Table.create` raises
 underscore are discouraged, since the convention uses `_index` and may reserve
 similar names later.
 
+A table may reserve more than that. A specification layered on H5Col brings
+names of its own, and they are reserved in any table that follows
+it, so a `ReservedNameError` naming a prefix rather than one of the names
+above, and the [layered specifications](layered-specifications.md)
+chapter explains it.
+
 ## The h5py boundary
 
 `h5col` deliberately does not open files. You create or open the file with h5py,

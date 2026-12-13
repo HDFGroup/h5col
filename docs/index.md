@@ -55,7 +55,7 @@ readers simply ignore.
   with [Why H5Col?](start/why-h5col.md), then work through the
   [quickstart](start/quickstart.md).
 - The [user guide](guide/index.md) explains one concept per chapter, from the
-  on-disk data model to search indexes.
+  on-disk data model to the specifications that can be layered on it.
 - [Queries](queries/index.md) documents row selection: the predicate API, the
   complete syntax, and how indexes accelerate evaluation.
 - The [examples](examples.md) are rendered Jupyter notebooks, including a

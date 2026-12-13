@@ -8,16 +8,18 @@ The marker is what scopes the names. A name a layered specification defines is
 reserved in a table group carrying its marker and is an ordinary producer name
 anywhere else. Describing a specification to h5col with
 {func}`~h5col.register_hep` is what lets h5col apply that scoping: refusing a
-column, search-index dataset, or producer attribute that would take over one of
-those names in a table that follows it, and leaving the same name free in a
-table that does not.
+column or search-index dataset that would take over one of those names in a
+table that follows the specification, refusing a producer attribute that would
+take over one of its attribute names, and leaving all of them free in a table
+that does not. The checks run as each object is written, so the marker has to
+be on the group before the columns are created.
 
 Nothing has to be registered. A table carrying a marker h5col knows nothing
 about reads normally, and its layered names and kinds are left alone.
 
-h5col implements this framework but no specification is built on it. It never
-writes a marker attribute, and it interprets nothing a layered specification
-defines beyond the scoping above.
+h5col implements this framework, and no particular specification built on it.
+It never writes a marker attribute, and it interprets nothing a layered
+specification defines beyond the scoping above.
 
 ## Describing one
 

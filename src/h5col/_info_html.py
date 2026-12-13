@@ -220,8 +220,13 @@ def render_html(info: TableInfo) -> str:
     head += "</div>"
 
     sub = ""
+    if info.layered_heps:
+        follows = ", ".join(
+            f"{escape(prefix)} {escape(rev)}" for prefix, rev in info.layered_heps
+        )
+        sub += f"also follows: {follows}"
     if info.title:
-        sub += escape(info.title)
+        sub += ("<br>" if sub else "") + escape(info.title)
     if info.description:
         sub += ("<br>" if sub else "") + escape(info.description)
     if sub:

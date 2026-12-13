@@ -209,8 +209,10 @@ intact.
 Any other field metadata is carried across as an ordinary HDF5 attribute on the
 column, so a producer's own keys are kept rather than dropped. The one
 restriction is that such a key may not be an H5Col reserved name, or one it
-writes itself. Such filed metadata raises an
-{exc}`~h5col.exceptions.ReservedNameError`.
+writes itself, or — where the destination group already says it follows a
+[specification layered on H5Col](layered-specifications.md) — an attribute
+name that specification reserves. Such field metadata raises a
+{class}`~h5col.ReservedNameError`.
 
 Column names get the same treatment. A name Arrow permits but HDF5 cannot
 store as a link, or one H5Col reserves, is refused rather than mangled into

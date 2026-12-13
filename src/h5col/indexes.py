@@ -1973,11 +1973,11 @@ def validate_list_column_indexes(table_group: Any) -> None:
     specification may well declare it for list columns, and h5col should not
     reject a file on the strength of what it has not been told.
 
-    A kind that a registered specification *defines* is not such a kind, even
-    alongside a marker h5col cannot check. A table may carry several markers
-    only when no kind is defined by more than one of the specifications, so
-    the one that defines a kind is the one that says whether it describes a
-    list column, and its answer is final.
+    A kind defined by a specification the table follows *and* h5col has been
+    told about is not such a kind, even alongside a marker h5col cannot check.
+    A table may carry several markers only when no kind is defined by more than
+    one of the specifications, so the one that defines a kind is the one that
+    says whether it describes a list column, and its answer is final.
 
     .. versionadded:: 0.6.0
 

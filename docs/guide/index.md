@@ -16,6 +16,7 @@ inspecting
 from-arrow
 filters
 indexes
+layered-specifications
 ```
 
 If you have not yet written your first table, the

@@ -216,6 +216,9 @@ def render_text(info: TableInfo) -> str:
     if info.version:
         head += f"  version={info.version}"
     out = [head]
+    if info.layered_heps:
+        follows = ", ".join(f"{prefix} {rev}" for prefix, rev in info.layered_heps)
+        out.append(f"also follows: {follows}")
     if info.title:
         out.append(f'"{info.title}"')
     if info.description:

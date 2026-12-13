@@ -121,7 +121,8 @@ predicates on list columns are not supported by the query layer. Where
 selection matters, keep the selective keys in scalar columns beside the list.
 
 A list column can carry a [search index](indexes.md), but only of a kind
-defined by a specification layered on H5Col — none of the kinds H5Col itself
-defines says anything about a list, and `h5col` builds none of the others. If a
-file you read has one, `ListColumn.search_indexes` reports it and `info()`
-lists it. Using it is up to whatever implements that specification.
+defined by a [specification layered on H5Col](layered-specifications.md) — none
+of the kinds H5Col itself defines says anything about a list, and `h5col` builds
+none of the others. If a file you read has one, `ListColumn.search_indexes`
+reports it and `info()` lists it. Using it is up to whatever implements that
+specification.

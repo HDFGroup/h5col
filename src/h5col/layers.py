@@ -63,9 +63,9 @@ def _follows_naming_rules(name: object) -> bool:
         A candidate name. Uppercase with underscores is the usual form; the
         lowercase form the convention allows for per-index attributes is
         accepted too. Mixed case, leading or doubled underscores, hyphens and
-        anything non-ASCII are not, so the borrowed spellings H5Col itself
-        carries from other ecosystems are not available to a layered
-        specification.
+        anything non-ASCII are not, which rules out the hyphenated and
+        underscore-leading spellings H5Col carries from other ecosystems, such
+        as ``column-order`` and ``_index``.
     """
     if not isinstance(name, str):
         return False

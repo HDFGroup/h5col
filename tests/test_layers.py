@@ -612,3 +612,27 @@ def test_unregistered_markers_are_reported_as_such(
     t = list_table(h5file, EXAMPLE="1.0", OTHER="2.0")
     assert unregistered_markers(t.group) == {"OTHER"}
     assert list_column_kinds(t.group) == {"EXAMPLE_SKETCH"}
+
+
+# -- info() reports what a table follows -------------------------------------- #
+def test_info_lists_the_specifications_a_table_follows(h5file: h5py.File) -> None:
+    t = marked_table(h5file, EXAMPLE="1.0", OTHER="2.1")
+    report = t.info()
+    assert report.layered_heps == (("EXAMPLE", "1.0"), ("OTHER", "2.1"))
+    assert "also follows: EXAMPLE 1.0, OTHER 2.1" in repr(report)
+    assert "also follows: EXAMPLE 1.0, OTHER 2.1" in report._repr_html_()
+
+
+def test_info_says_nothing_about_layers_when_there_are_none(
+    h5file: h5py.File,
+) -> None:
+    report = marked_table(h5file).info()
+    assert report.layered_heps == ()
+    assert "also follows" not in repr(report)
+    assert "also follows" not in report._repr_html_()
+
+
+def test_info_reports_a_marker_h5col_knows_nothing_about(h5file: h5py.File) -> None:
+    # Listing what a table follows without knowing any of them is the point.
+    report = marked_table(h5file, OTHER="2.1").info()
+    assert report.layered_heps == (("OTHER", "2.1"),)

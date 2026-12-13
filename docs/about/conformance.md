@@ -35,6 +35,11 @@ cannot recompute, still receive the structural checks only.
   protocol (`maintain_indexes=True`), and refresh.
 - The query layer with pyarrow-parity predicate syntax and three-valued
   missing-value semantics.
+- The framework for specifications layered on H5Col: marker attributes are
+  read and reported, a described and registered specification has its names
+  and its search-index kinds scoped to the tables that carry its marker, and
+  consistency rule 14 is checked for search indexes over list columns. See
+  [layered specifications](../guide/layered-specifications.md).
 
 ## Not implemented
 
@@ -43,6 +48,18 @@ filters for equality pruning on high-cardinality columns), is not built by
 this package; requesting it raises {class}`~h5col.SchemaError`. Files
 containing one are still safe to use — unknown index kinds are left
 untouched and simply never consulted.
+
+No specification layered on H5Col is implemented here, only the framework
+they declare themselves through. A search index over a list column is
+therefore read, reported and validated but never built, and never rebuilt by
+{meth}`~h5col.Table.refresh_indexes` — whatever implements the specification
+that defined its kind is what maintains it.
+
+Two name checks are not performed. A producer name is checked against a
+layered specification's names as the object is written, so a marker added to
+a table after its columns were created does not cause them to be re-checked,
+and {meth}`~h5col.Table.validate` does not check producer names against
+layered specifications at all. Write the marker before the columns.
 
 ## Known deviation: object references
 
