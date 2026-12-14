@@ -116,11 +116,19 @@ not take any of these as its name — {meth}`~h5col.Table.create` raises
 underscore are discouraged, since the convention uses `_index` and may reserve
 similar names later.
 
-A table may reserve more than that. A specification layered on H5Col brings
-names of its own, and they are reserved in any table that follows
-it, so a `ReservedNameError` naming a prefix rather than one of the names
-above, and the [layered specifications](layered-specifications.md)
-chapter explains it.
+A table may reserve more names than these. Another specification can be
+layered on H5Col and define names of its own. A table group says it follows
+such a specification by carrying the specification's marker attribute, and in
+that table group the specification's names are reserved for it. `h5col`
+enforces this only for a specification it has been told about with
+{func}`~h5col.register_hep`.
+
+Even then, a column may be named after one of the specification's own columns.
+It may not take any of the specification's other names. When `h5col` refuses a
+column name for this reason, the {class}`~h5col.ReservedNameError` message names
+the specification that reserves it. The
+[layered specifications](layered-specifications.md) chapter explains how this
+works.
 
 ## The h5py boundary
 

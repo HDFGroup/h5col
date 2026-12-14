@@ -179,8 +179,9 @@ class Table:
             If *group* is already a H5Col table group, a column spec is invalid,
             or an ``index_columns`` name is not among the declared columns.
         ReservedNameError
-            If a column name is a H5Col reserved name, or one reserved by a
-            layered specification *group* already says it follows.
+            If a column name is a H5Col reserved name, or one that a registered
+            layered specification *group* already says it follows defines for
+            something other than a column.
         FillValueError
             If a column's fill value lies inside its declared valid range.
         """
@@ -283,13 +284,11 @@ class Table:
             are read, to learn which layered specifications reserve names here
             on top of H5Col's own.
         """
-        validate_attribute_names(
-            col.attributes, col.name, layers.reserved_attribute_names(group)
-        )
+        validate_attribute_names(col.attributes, col.name)
         if isinstance(col, ListColumnSpec):
             lists.validate_list_column_spec(col, group)
             return
-        validate_column_name(col.name, layers.reserved_names(group))
+        validate_column_name(col.name, layers.reserved_column_names(group))
         if col.is_categorical:
             assert col.categories is not None
             ncats = len(col.categories)
@@ -399,7 +398,7 @@ class Table:
                 group, col, default_chunk_bytes=default_chunk_bytes
             )
         else:
-            name = validate_column_name(col.name, layers.reserved_names(group))
+            name = validate_column_name(col.name, layers.reserved_column_names(group))
             dtype = col.resolved_dtype()
             if col.is_categorical:
                 obj = Table._create_categorical_column(

@@ -130,6 +130,7 @@ def test_the_default_chunk_follows_the_policy(h5file: h5py.File) -> None:
 EXAMPLE = LayeredHEP(
     prefix="EXAMPLE",
     attribute_names={"EXAMPLE_SCALE"},
+    column_names={"EXAMPLE_WEIGHTS"},
     group_names={"EXAMPLE_SIDECAR"},
     kinds={"EXAMPLE_SKETCH"},
 )
@@ -157,13 +158,15 @@ def test_a_column_a_layered_specification_adds_goes_through_the_table(
     t = example_table
     col = t.add_column(
         ColumnSpec(
-            name="weights",
+            name="EXAMPLE_WEIGHTS",
             dtype="f4",
             fill_value=float("nan"),
             filters=FilterPipeline(["shuffle", from_name("zstd")]),
+            attributes={"EXAMPLE_SCALE": 0.1},
         )
     )
-    assert t.column_names == ["x", "weights"]
+    assert t.column_names == ["x", "EXAMPLE_WEIGHTS"]
+    assert col.dataset.attrs["EXAMPLE_SCALE"] == 0.1
     assert col.dataset.shape == (t.nrows,)
     assert np.isnan(col.dataset[:]).all()
     assert col.dataset.chunks == (default_chunk_len("f4", t.group),)

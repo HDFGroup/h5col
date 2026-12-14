@@ -110,7 +110,7 @@ def validate_list_column_spec(spec: ListColumnSpec, group: Any) -> None:
         The group the column is destined for, read only for the layered
         specifications it says it follows, which reserve names there.
     """
-    validate_column_name(spec.name, layers.reserved_names(group))
+    validate_column_name(spec.name, layers.reserved_column_names(group))
     _validate_values_spec(spec.values)
 
 
@@ -374,7 +374,7 @@ def create_list_column(
         Target chunk size for the datasets created here, when the spec sets no
         explicit ``chunks`` shape.
     """
-    name = validate_column_name(spec.name, layers.reserved_names(table_group))
+    name = validate_column_name(spec.name, layers.reserved_column_names(table_group))
     g = table_group.create_group(name)
     write_ascii_token_attr(g, ATTR_CLASS, CLASS_LIST_COLUMN)
     write_ascii_token_attr(g, ATTR_KIND, KIND_OFFSETS)

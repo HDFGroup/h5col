@@ -4,15 +4,24 @@ Another HEP specification may build on H5Col, giving table groups meaning of its
 own. A table says it follows one by carrying that specification's *marker
 attribute*, `<PREFIX>_VERSION`, whose value is the revision it follows.
 
-The marker is what scopes the names. A name a layered specification defines is
-reserved in a table group carrying its marker and is an ordinary producer name
-anywhere else. Describing a specification to h5col with
-{func}`~h5col.register_hep` is what lets h5col apply that scoping: refusing a
-column or search-index dataset that would take over one of those names in a
-table that follows the specification, refusing a producer attribute that would
-take over one of its attribute names, and leaving all of them free in a table
-that does not. The checks run as each object is written, so the marker has to
-be on the group before the columns are created.
+The marker is what scopes the names. In a table group that carries a
+specification's marker, the names that specification defines are reserved for
+it. In any other table group they are ordinary names that anyone may use. For
+h5col to apply this, the specification has to be described to it with
+{func}`~h5col.register_hep`.
+
+A reserved name is not off limits altogether, because it may still be used for
+the purpose the specification gives it. So in a table that follows the
+specification, a column may be named after one of the specification's columns,
+but not after any of its attributes, groups or group members. An attribute may
+be named after one of the specification's attributes. A search index is the one
+place where none of the specification's names may appear: no dataset of an
+index may take any of them. The chapter on [specifications layered on
+H5Col](../guide/layered-specifications.md#what-registering-buys-you) shows this
+with examples.
+
+h5col checks these names as it creates each column and search index, so the
+marker has to be on the table group before they are created.
 
 Nothing has to be registered. A table carrying a marker h5col knows nothing
 about reads normally, and its layered names and kinds are left alone.
@@ -46,7 +55,7 @@ table carries, whether or not h5col knows the specification.
 
 .. autofunction:: h5col.layers.reserved_names
 
-.. autofunction:: h5col.layers.reserved_attribute_names
+.. autofunction:: h5col.layers.reserved_column_names
 ```
 
 ## Search-index kinds

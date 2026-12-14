@@ -11,11 +11,11 @@ producer name anywhere else, so two of them may define the same name without
 ambiguity, and a table that follows none of them is unaffected by all of them.
 
 Describing a layered specification to h5col with :func:`register_hep` is what
-lets h5col act on that scoping: whose names are reserved in a given table, which
-search-index kinds are meaningful there, and which of those kinds may describe a
-list column. Nothing has to be registered — a table carrying a marker h5col
-knows nothing about still reads, and its layered names and kinds are simply left
-alone.
+lets h5col act on that scoping: whose names are reserved in a given table, what
+each of them may be used for there, which search-index kinds are meaningful
+there, and which of those kinds may describe a list column. Nothing has to be
+registered — a table carrying a marker h5col knows nothing about still reads,
+and its layered names and kinds are simply left alone.
 
 h5col neither writes a marker attribute nor interprets anything a layered
 specification defines beyond the scoping above. It implements the framework, not
@@ -35,6 +35,7 @@ from .attrs import (
 )
 from .exceptions import ReservedNameError, SchemaError
 from .reserved import (
+    COLUMN_ANNOTATION_NAMES,
     RESERVED_ATTRIBUTE_NAMES,
     RESERVED_GROUP_NAMES,
     RESERVED_MEMBER_NAMES,
@@ -114,6 +115,13 @@ class LayeredHEP:
     attribute_names:
         Attribute names the specification defines, on the table group or on
         anything below it.
+    column_names:
+        Names of columns it defines in a table group. A column of that name,
+        of any type, is the use the specification assigns the name, so in a
+        table that follows the specification h5col accepts it as a column and
+        refuses it as the name of a search-index dataset. An attribute of the
+        same name is unaffected, since attributes and links are separate
+        namespaces.
     group_names:
         Names of groups it defines directly under a table group.
     member_names:
@@ -130,15 +138,20 @@ class LayeredHEP:
     ------
     SchemaError
         If the prefix, a name, or a kind is not written the way the convention
-        requires, or if *list_column_kinds* names a kind that *kinds* does not.
+        requires; if a category is given as a single string rather than a
+        collection of names; if *list_column_kinds* names a kind that *kinds*
+        does not; or if one name is both a column and a group, which would be
+        two links of the same name in the table group.
     ReservedNameError
-        If a name or kind is one H5Col has already given a meaning. Those keep
-        that meaning in every table group, so a layered specification cannot
-        take them over.
+        If a name or kind is one H5Col has already given a meaning, including
+        the descriptive attributes it writes itself, such as ``units`` and
+        ``description``. Those keep their meaning in every table group, so a
+        layered specification cannot take them over.
     """
 
     prefix: str
     attribute_names: frozenset[str] = field(default_factory=frozenset)
+    column_names: frozenset[str] = field(default_factory=frozenset)
     group_names: frozenset[str] = field(default_factory=frozenset)
     member_names: frozenset[str] = field(default_factory=frozenset)
     kinds: frozenset[str] = field(default_factory=frozenset)
@@ -160,29 +173,38 @@ class LayeredHEP:
                 f"underscores between words, got {self.prefix!r}"
             )
         # Frozen, so coerce the collections through object.__setattr__ to let
-        # callers pass any iterable of names.
+        # callers pass any iterable of names. A lone string is iterable too,
+        # and would quietly become a set of its letters.
         for attr in (
             "attribute_names",
+            "column_names",
             "group_names",
             "member_names",
             "kinds",
             "list_column_kinds",
         ):
-            object.__setattr__(self, attr, frozenset(getattr(self, attr)))
+            value = getattr(self, attr)
+            if isinstance(value, str | bytes):
+                raise SchemaError(
+                    f"{self.prefix}: {attr} takes a collection of names, not the "
+                    f"single string {value!r}"
+                )
+            object.__setattr__(self, attr, frozenset(value))
 
         for label, names in (
             ("attribute name", self.attribute_names),
+            ("column name", self.column_names),
             ("group name", self.group_names),
             ("member name", self.member_names),
         ):
-            for name in sorted(names):
+            for name in sorted(names, key=repr):
                 if not _follows_naming_rules(name):
                     raise SchemaError(
                         f"{self.prefix}: {name!r} is not written the way a "
                         f"layered {label} has to be"
                     )
-        for kind in sorted(self.kinds):
-            if not _UPPERCASE_NAME.match(kind):
+        for kind in sorted(self.kinds, key=repr):
+            if not isinstance(kind, str) or not _UPPERCASE_NAME.match(kind):
                 raise SchemaError(
                     f"{self.prefix}: a KIND value must be uppercase ASCII with "
                     f"underscores between words, got {kind!r}"
@@ -195,9 +217,16 @@ class LayeredHEP:
                 "not listed among the specification's kinds"
             )
 
-        taken = (
-            self.attribute_names | self.group_names | self.member_names
-        ) & _HEP001_NAMES
+        both = self.column_names & self.group_names
+        if both:
+            raise SchemaError(
+                f"{self.prefix}: {sorted(both)} listed as both a column and a "
+                "group, but a table group holds one link of each name"
+            )
+
+        taken = (self.names & _HEP001_NAMES) | (
+            self.attribute_names & COLUMN_ANNOTATION_NAMES
+        )
         if taken:
             raise ReservedNameError(
                 f"{self.prefix}: {sorted(taken)} already named by H5Col, which "
@@ -224,7 +253,12 @@ class LayeredHEP:
 
         .. versionadded:: 0.6.0
         """
-        return self.attribute_names | self.group_names | self.member_names
+        return (
+            self.attribute_names
+            | self.column_names
+            | self.group_names
+            | self.member_names
+        )
 
 
 def register_hep(hep: LayeredHEP) -> None:
@@ -338,6 +372,11 @@ def reserved_names(group: Any) -> dict[str, str]:
     not been told about, reserves nothing extra. The names are the producer's
     there, which is what scoping them to the marker is for.
 
+    Every name here is refused as the name of a search-index dataset, since no
+    specification defines names for those. A column may take the ones its
+    specification defines as columns: :func:`reserved_column_names` leaves
+    those out.
+
     .. versionadded:: 0.6.0
 
     Parameters
@@ -350,8 +389,7 @@ def reserved_names(group: Any) -> dict[str, str]:
     dict
         Each reserved name mapped to the prefix of the specification that
         reserves it. Where two active specifications define the same name, the
-        prefix that sorts first is reported; the name is unusable either way,
-        and only whom the refusal names differs.
+        prefix that sorts first is reported.
     """
     claims: dict[str, str] = {}
     for hep in active_heps(group):
@@ -360,12 +398,15 @@ def reserved_names(group: Any) -> dict[str, str]:
     return claims
 
 
-def reserved_attribute_names(group: Any) -> dict[str, str]:
-    """Attribute names reserved in ``group`` beyond H5Col's own, by claiming prefix.
+def reserved_column_names(group: Any) -> dict[str, str]:
+    """Names a column may not take in ``group`` beyond H5Col's own, by claiming prefix.
 
-    The attribute names alone, for checking producer metadata. A group or
-    member name a layered specification defines lives in the link namespace, so
-    it does not stand in the way of an attribute of the same name.
+    Every name an active specification defines, except where it defines that
+    name as a column. There the column is the use the specification assigns
+    the name, and writing it is the specification's own business, so the name
+    is free for a column of any type. A name one active specification defines
+    as a column and another defines as something else stays reserved, claimed
+    by the second.
 
     .. versionadded:: 0.6.0
 
@@ -376,7 +417,7 @@ def reserved_attribute_names(group: Any) -> dict[str, str]:
     """
     claims: dict[str, str] = {}
     for hep in active_heps(group):
-        for name in hep.attribute_names:
+        for name in hep.names - hep.column_names:
             claims.setdefault(name, hep.prefix)
     return claims
 

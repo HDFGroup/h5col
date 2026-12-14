@@ -27,7 +27,7 @@ from h5col.layers import (
     list_column_kinds,
     marker_attributes,
     registered_heps,
-    reserved_attribute_names,
+    reserved_column_names,
     reserved_names,
     unregister_hep,
     unregistered_markers,
@@ -40,6 +40,7 @@ from h5col.reserved import ATTR_SEARCH_INDEX_LIST
 EXAMPLE = LayeredHEP(
     prefix="EXAMPLE",
     attribute_names={"EXAMPLE_SCALE", "example_detail"},
+    column_names={"EXAMPLE_WEIGHTS"},
     group_names={"EXAMPLE_SIDECAR"},
     kinds={"EXAMPLE_SKETCH", "EXAMPLE_SUMMARY"},
     list_column_kinds={"EXAMPLE_SKETCH"},
@@ -69,7 +70,12 @@ def test_marker_attribute_is_the_prefix_plus_version() -> None:
 
 
 def test_names_gathers_every_sort_of_name() -> None:
-    assert EXAMPLE.names == {"EXAMPLE_SCALE", "example_detail", "EXAMPLE_SIDECAR"}
+    assert EXAMPLE.names == {
+        "EXAMPLE_SCALE",
+        "example_detail",
+        "EXAMPLE_WEIGHTS",
+        "EXAMPLE_SIDECAR",
+    }
 
 
 @pytest.mark.parametrize(
@@ -86,6 +92,12 @@ def test_a_layered_name_follows_the_naming_rules(name: str) -> None:
     # ecosystems are its own and are not available here.
     with pytest.raises(SchemaError):
         LayeredHEP(prefix="EXAMPLE", attribute_names={name})
+
+
+@pytest.mark.parametrize("name", ["Mixed_Case", "has-hyphen", "_leading", "a/b"])
+def test_a_column_name_follows_the_same_rules(name: str) -> None:
+    with pytest.raises(SchemaError, match="column name"):
+        LayeredHEP(prefix="EXAMPLE", column_names={name})
 
 
 def test_both_cases_the_convention_allows_are_accepted() -> None:
@@ -112,15 +124,82 @@ def test_a_h5col_name_cannot_be_taken_over(name: str) -> None:
         LayeredHEP(prefix="EXAMPLE", attribute_names={name}, group_names={name})
 
 
+@pytest.mark.parametrize(
+    "category", ["attribute_names", "column_names", "group_names", "member_names"]
+)
+@pytest.mark.parametrize("name", ["CLASS", "SEARCH_INDEXES", "OFFSETS"])
+def test_no_category_can_take_over_a_h5col_name(category: str, name: str) -> None:
+    with pytest.raises(ReservedNameError, match="already named"):
+        LayeredHEP(prefix="EXAMPLE", **{category: {name}})
+
+
 @pytest.mark.parametrize("kind", ["CHUNK_MINMAX", "SORTED_ROWS", "BITMAP"])
 def test_a_h5col_kind_cannot_be_redefined(kind: str) -> None:
     with pytest.raises(ReservedNameError, match="already a H5Col search-index"):
         LayeredHEP(prefix="EXAMPLE", kinds={kind})
 
 
+@pytest.mark.parametrize(
+    "name", ["units", "units_vocabulary", "description", "ordered"]
+)
+def test_an_attribute_h5col_writes_itself_cannot_be_taken_over(name: str) -> None:
+    # Not in the catalog, but H5Col has given them a meaning, and attributes=
+    # refuses them: accepting them here would promise what h5col cannot keep.
+    with pytest.raises(ReservedNameError, match="already named"):
+        LayeredHEP(prefix="EXAMPLE", attribute_names={name})
+
+
+def test_a_column_may_be_called_like_an_attribute_h5col_writes() -> None:
+    # A column called description is ordinary in H5Col, and so it is here.
+    hep = LayeredHEP(prefix="EXAMPLE", column_names={"description"})
+    assert hep.column_names == {"description"}
+
+
+def test_one_name_cannot_be_both_a_column_and_a_group() -> None:
+    with pytest.raises(SchemaError, match="both a column and a group"):
+        LayeredHEP(prefix="EXAMPLE", column_names={"EX_X"}, group_names={"EX_X"})
+
+
+def test_a_column_and_a_member_may_share_a_name() -> None:
+    # A member lives inside a list column group, not beside the columns.
+    hep = LayeredHEP(prefix="EXAMPLE", column_names={"EX_X"}, member_names={"EX_X"})
+    assert hep.names == {"EX_X"}
+
+
+@pytest.mark.parametrize(
+    "category",
+    [
+        "attribute_names",
+        "column_names",
+        "group_names",
+        "member_names",
+        "kinds",
+        "list_column_kinds",
+    ],
+)
+@pytest.mark.parametrize("value", ["EXAMPLE_WEIGHTS", b"EXAMPLE_WEIGHTS"])
+def test_a_single_string_is_not_a_collection_of_names(
+    category: str, value: object
+) -> None:
+    # It used to become a set of its letters, each a valid uppercase name.
+    with pytest.raises(SchemaError, match="collection of names"):
+        LayeredHEP(prefix="EXAMPLE", **{category: value})
+
+
+@pytest.mark.parametrize("category", ["column_names", "kinds"])
+def test_a_name_that_is_not_a_string_is_refused_plainly(category: str) -> None:
+    with pytest.raises(SchemaError):
+        LayeredHEP(prefix="EXAMPLE", **{category: ["EX_A", b"EX_B"]})
+
+
 def test_names_may_be_any_iterable() -> None:
-    hep = LayeredHEP(prefix="EXAMPLE", kinds=["EXAMPLE_A", "EXAMPLE_A"])
+    hep = LayeredHEP(
+        prefix="EXAMPLE",
+        kinds=["EXAMPLE_A", "EXAMPLE_A"],
+        column_names=["EXAMPLE_C"],
+    )
     assert hep.kinds == frozenset({"EXAMPLE_A"})
+    assert hep.column_names == frozenset({"EXAMPLE_C"})
 
 
 # -- the registry ------------------------------------------------------------ #
@@ -212,7 +291,7 @@ def test_an_unmarked_table_reserves_nothing_extra(
 ) -> None:
     t = marked_table(h5file)
     assert reserved_names(t.group) == {}
-    assert reserved_attribute_names(t.group) == {}
+    assert reserved_column_names(t.group) == {}
 
 
 def test_a_marked_table_reserves_the_specifications_names(
@@ -222,26 +301,28 @@ def test_a_marked_table_reserves_the_specifications_names(
     assert reserved_names(t.group) == {
         "EXAMPLE_SCALE": "EXAMPLE",
         "example_detail": "EXAMPLE",
+        "EXAMPLE_WEIGHTS": "EXAMPLE",
         "EXAMPLE_SIDECAR": "EXAMPLE",
     }
 
 
-def test_only_attribute_names_count_against_producer_metadata(
+def test_a_column_may_take_only_the_specifications_column_names(
     h5file: h5py.File, registered: LayeredHEP
 ) -> None:
-    # A group name lives in the link namespace, so it leaves an attribute of
-    # the same name alone.
+    # A column is the use the specification gives EXAMPLE_WEIGHTS, so a column
+    # is the one thing that name is free for.
     t = marked_table(h5file, EXAMPLE="1.0")
-    assert reserved_attribute_names(t.group) == {
+    assert reserved_column_names(t.group) == {
         "EXAMPLE_SCALE": "EXAMPLE",
         "example_detail": "EXAMPLE",
+        "EXAMPLE_SIDECAR": "EXAMPLE",
     }
 
 
 def test_a_marker_h5col_does_not_know_reserves_nothing(h5file: h5py.File) -> None:
     t = marked_table(h5file, EXAMPLE="1.0")
     assert reserved_names(t.group) == {}
-    assert reserved_attribute_names(t.group) == {}
+    assert reserved_column_names(t.group) == {}
 
 
 def test_registering_without_the_marker_reserves_nothing(
@@ -302,6 +383,21 @@ def test_create_reads_a_marker_the_group_already_carries(
     assert not Table.is_table_group(g)
 
 
+def test_the_pre_flight_reads_the_group_for_a_plain_column(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    # Creation checks the name again, which would hide a pre-flight that did
+    # not; the pre-flight is what refuses before anything is written.
+    t = marked_table(h5file, EXAMPLE="1.0")
+    with pytest.raises(ReservedNameError, match="EXAMPLE"):
+        Table._validate_column_spec(
+            ColumnSpec(name="EXAMPLE_SCALE", dtype="i4"), t.group
+        )
+    Table._validate_column_spec(
+        ColumnSpec(name="EXAMPLE_WEIGHTS", dtype="i4"), t.group
+    )
+
+
 def test_a_layered_name_cannot_be_a_list_column(
     h5file: h5py.File, registered: LayeredHEP
 ) -> None:
@@ -320,6 +416,84 @@ def test_h5col_own_names_stay_reserved_in_a_marked_table(
     t = marked_table(h5file, EXAMPLE="1.0")
     with pytest.raises(ReservedNameError, match="H5Col reserved"):
         t.add_column(ColumnSpec(name="CATEGORIES", dtype="i4"))
+
+
+# -- a column the specification defines ------------------------------------- #
+def test_a_specifications_column_name_is_accepted_as_a_column(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    t = marked_table(h5file, EXAMPLE="1.0")
+    t.add_column(ColumnSpec(name="EXAMPLE_WEIGHTS", dtype="f4", fill_value=0.0))
+    assert t.column_names == ["x", "EXAMPLE_WEIGHTS"]
+    t.validate()
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        ColumnSpec(name="EXAMPLE_WEIGHTS", dtype="f8", fill_value=-1.0),
+        ColumnSpec(name="EXAMPLE_WEIGHTS", dtype="bool"),
+        ColumnSpec(name="EXAMPLE_WEIGHTS", dtype="u1", categories=["lo", "hi"]),
+        ListColumnSpec(name="EXAMPLE_WEIGHTS", values=LeafValuesSpec(dtype="f4")),
+    ],
+    ids=["plain", "boolean", "categorical", "list"],
+)
+def test_the_column_may_be_of_any_type(
+    h5file: h5py.File, registered: LayeredHEP, spec: Any
+) -> None:
+    g = h5file.create_group("t")
+    g.attrs["EXAMPLE_VERSION"] = np.bytes_(b"1.0")
+    t = Table.create(g, [ColumnSpec(name="x", dtype="i4"), spec])
+    assert t.column_names == ["x", "EXAMPLE_WEIGHTS"]
+    t.validate()
+
+
+def test_a_specifications_column_name_cannot_name_a_search_index(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    # A column is the use the specification gives the name; an index is not.
+    t = marked_table(h5file, EXAMPLE="1.0")
+    t.append({"x": [3, 1, 2]})
+    with pytest.raises(ReservedNameError, match="EXAMPLE"):
+        t["x"].add_search_index(name="EXAMPLE_WEIGHTS")
+
+
+def test_one_specification_may_define_a_name_as_column_and_attribute(
+    h5file: h5py.File,
+) -> None:
+    # Both uses are ones it assigns, so the name is free for each of them.
+    hep = LayeredHEP(
+        prefix="BOTH", attribute_names={"BOTH_NAME"}, column_names={"BOTH_NAME"}
+    )
+    register_hep(hep)
+    try:
+        t = marked_table(h5file, BOTH="1.0")
+        col = t.add_column(
+            ColumnSpec(name="BOTH_NAME", dtype="i4", attributes={"BOTH_NAME": 1})
+        )
+        assert col.dataset.attrs["BOTH_NAME"] == 1
+        assert reserved_column_names(t.group) == {}
+    finally:
+        unregister_hep("BOTH")
+
+
+def test_a_column_name_another_active_specification_defines_otherwise(
+    h5file: h5py.File,
+) -> None:
+    # The convention rules out such a pair of markers. Should a table carry it
+    # anyway, the specification defining the name for something else is not
+    # overruled by the one defining it as a column.
+    as_column = LayeredHEP(prefix="AAA", column_names={"SHARED_NAME"})
+    as_group = LayeredHEP(prefix="ZZZ", group_names={"SHARED_NAME"})
+    register_hep(as_column)
+    register_hep(as_group)
+    try:
+        t = marked_table(h5file, AAA="1", ZZZ="1")
+        with pytest.raises(ReservedNameError, match="ZZZ"):
+            t.add_column(ColumnSpec(name="SHARED_NAME", dtype="i4"))
+    finally:
+        unregister_hep("AAA")
+        unregister_hep("ZZZ")
 
 
 # -- search-index dataset names ---------------------------------------------- #
@@ -356,24 +530,58 @@ def test_a_bitmap_values_dataset_name_is_checked_too(
 
 
 # -- producer attribute names ------------------------------------------------ #
-def test_a_layered_attribute_name_cannot_be_producer_metadata(
+def test_a_layered_attribute_name_is_accepted_as_an_attribute(
     h5file: h5py.File, registered: LayeredHEP
 ) -> None:
-    t = marked_table(h5file, EXAMPLE="1.0")
-    with pytest.raises(ReservedNameError, match="EXAMPLE"):
-        t.add_column(
-            ColumnSpec(name="y", dtype="i4", attributes={"example_detail": 1})
-        )
-
-
-def test_a_layered_group_name_is_fine_as_producer_metadata(
-    h5file: h5py.File, registered: LayeredHEP
-) -> None:
+    # Writing it is what the specification defines the name for, and in a
+    # table carrying the marker that is the use it is put to.
     t = marked_table(h5file, EXAMPLE="1.0")
     col = t.add_column(
-        ColumnSpec(name="y", dtype="i4", attributes={"EXAMPLE_SIDECAR": 1})
+        ColumnSpec(
+            name="y",
+            dtype="i4",
+            attributes={"example_detail": "housing B", "EXAMPLE_SCALE": 0.1},
+        )
     )
-    assert col.dataset.attrs["EXAMPLE_SIDECAR"] == 1
+    assert col.dataset.attrs["EXAMPLE_SCALE"] == 0.1
+    assert "example_detail" in col.dataset.attrs
+    t.validate()
+
+
+def test_a_layered_attribute_name_is_accepted_on_every_kind_of_column(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    g = h5file.create_group("t")
+    g.attrs["EXAMPLE_VERSION"] = np.bytes_(b"1.0")
+    t = Table.create(
+        g,
+        [
+            ColumnSpec(
+                name="c",
+                dtype="u1",
+                categories=["a", "b"],
+                attributes={"EXAMPLE_SCALE": 2},
+            ),
+            ListColumnSpec(
+                name="r",
+                values=LeafValuesSpec(dtype="i4"),
+                attributes={"EXAMPLE_SCALE": 3},
+            ),
+        ],
+    )
+    assert t["c"].dataset.attrs["EXAMPLE_SCALE"] == 2
+    assert t.group["r"].attrs["EXAMPLE_SCALE"] == 3
+    t.validate()
+
+
+@pytest.mark.parametrize("name", ["EXAMPLE_SIDECAR", "EXAMPLE_WEIGHTS"])
+def test_a_layered_link_name_is_fine_as_producer_metadata(
+    h5file: h5py.File, registered: LayeredHEP, name: str
+) -> None:
+    # Group and column names live in the link namespace, apart from attributes.
+    t = marked_table(h5file, EXAMPLE="1.0")
+    col = t.add_column(ColumnSpec(name="y", dtype="i4", attributes={name: 1}))
+    assert col.dataset.attrs[name] == 1
 
 
 def test_the_same_attribute_name_is_free_without_the_marker(
@@ -386,12 +594,25 @@ def test_the_same_attribute_name_is_free_without_the_marker(
     assert col.dataset.attrs["example_detail"] == 1
 
 
-def test_h5col_own_attribute_names_stay_reserved_in_a_marked_table(
+def test_from_arrow_carries_a_layered_attribute_name_across(
     h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    pa = pytest.importorskip("pyarrow")
+    g = h5file.create_group("t")
+    g.attrs["EXAMPLE_VERSION"] = np.bytes_(b"1.0")
+    field = pa.field("y", pa.int32(), metadata={"EXAMPLE_SCALE": "0.5"})
+    arrow = pa.table([pa.array([1, 2], pa.int32())], schema=pa.schema([field]))
+    t = Table.from_arrow(g, arrow)
+    assert "EXAMPLE_SCALE" in t["y"].dataset.attrs
+
+
+@pytest.mark.parametrize("name", ["NROWS", "description"])
+def test_h5col_own_attribute_names_stay_reserved_in_a_marked_table(
+    h5file: h5py.File, registered: LayeredHEP, name: str
 ) -> None:
     t = marked_table(h5file, EXAMPLE="1.0")
     with pytest.raises(ReservedNameError, match="H5Col writes itself"):
-        t.add_column(ColumnSpec(name="y", dtype="i4", attributes={"NROWS": 1}))
+        t.add_column(ColumnSpec(name="y", dtype="i4", attributes={name: 1}))
 
 
 # The list column name is checked twice: once in the pre-flight that runs
@@ -418,6 +639,27 @@ def test_creating_a_list_column_checks_the_name_itself(
             t.group,
             ListColumnSpec(name="EXAMPLE_SIDECAR", values=LeafValuesSpec(dtype="i4")),
         )
+
+
+def test_the_list_column_pre_flight_accepts_a_specifications_column_name(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    t = marked_table(h5file, EXAMPLE="1.0")
+    validate_list_column_spec(
+        ListColumnSpec(name="EXAMPLE_WEIGHTS", values=LeafValuesSpec(dtype="i4")),
+        t.group,
+    )
+
+
+def test_creating_a_list_column_accepts_a_specifications_column_name(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    t = marked_table(h5file, EXAMPLE="1.0")
+    g = create_list_column(
+        t.group,
+        ListColumnSpec(name="EXAMPLE_WEIGHTS", values=LeafValuesSpec(dtype="i4")),
+    )
+    assert g.name.endswith("/EXAMPLE_WEIGHTS")
 
 
 # -- search indexes over list columns ---------------------------------------- #

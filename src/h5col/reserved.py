@@ -145,11 +145,11 @@ def _claimed_by(name: str, layered: Mapping[str, str] | None) -> str | None:
     name:
         The name being checked.
     layered:
-        Names a specification layered on H5Col reserves in the table group at
-        hand, each mapped to that specification's prefix, as
-        :func:`h5col.layers.reserved_names` reports them. None or empty means
-        the group follows no such specification, or none h5col knows about,
-        and only H5Col's own names are reserved there.
+        Names that specifications layered on H5Col reserve in the table group
+        at hand against the use being checked, each mapped to the claiming
+        specification's prefix, as :func:`h5col.layers.reserved_names` or
+        :func:`h5col.layers.reserved_column_names` reports them. None or empty
+        means nothing beyond H5Col's own names is reserved there.
     """
     return None if not layered else layered.get(name)
 
@@ -162,8 +162,11 @@ def validate_column_name(name: str, layered: Mapping[str, str] | None = None) ->
     name:
         The proposed column name.
     layered:
-        Names reserved by the layered specifications the destination table
-        group follows, by claiming prefix (see :func:`_claimed_by`).
+        Names a column may not take in the destination table group because a
+        layered specification it follows defines them for something else, by
+        claiming prefix, as :func:`h5col.layers.reserved_column_names` reports
+        them. A name such a specification defines as a column is not among
+        them: that column is the use the specification gives the name.
 
     Raises
     ------
@@ -172,7 +175,7 @@ def validate_column_name(name: str, layered: Mapping[str, str] | None = None) ->
     ReservedNameError
         If *name* collides with a H5Col reserved group, member, or attribute
         name, or with a name a layered specification reserves in this table
-        group.
+        group for something other than a column.
     """
     if not is_valid_link_name(name):
         raise SchemaError(f"{name!r} is not a valid HDF5 link name for a column")
@@ -184,7 +187,7 @@ def validate_column_name(name: str, layered: Mapping[str, str] | None = None) ->
     if prefix is not None:
         raise ReservedNameError(
             f"{name!r} is reserved by the {prefix} specification, which this "
-            "table group follows, and cannot be used as a column name"
+            "table group follows, for something other than a column"
         )
     return name
 
@@ -261,9 +264,14 @@ COLUMN_ANNOTATION_NAMES = frozenset(
 def validate_attribute_names(
     attributes: dict[str, object] | None,
     column: str,
-    layered: Mapping[str, str] | None = None,
 ) -> None:
-    """Check that producer attribute names do not shadow H5Col's own.
+    """Check that extra attribute names do not shadow H5Col's own.
+
+    Names a layered specification defines are not checked here. Its attribute
+    names are its own to write, and writing them on a column is the use it
+    assigns them. Its column, group and member names live in the link
+    namespace, apart from attributes, so they do not stand in the way of an
+    attribute of the same name either.
 
     Parameters
     ----------
@@ -271,22 +279,14 @@ def validate_attribute_names(
         Extra attributes destined for a column, or None.
     column:
         The column's name, used only to make the error message specific.
-    layered:
-        Attribute names reserved by the layered specifications the table group
-        follows, by claiming prefix, as
-        :func:`h5col.layers.reserved_attribute_names` reports them. Only their
-        attribute names matter here: a group or member name such a
-        specification defines lives in the link namespace and does not stop a
-        producer from writing an attribute of that name.
 
     Raises
     ------
     SchemaError
         If a name is not a valid HDF5 attribute name.
     ReservedNameError
-        If a name is one H5Col reserves, or one a layered specification
-        reserves in this table group. The convention gives those names a
-        meaning, so a producer's own metadata must not occupy them — a
+        If a name is one H5Col reserves or writes itself. The convention gives
+        those names a meaning, so extra attributes must not occupy them — a
         ``CLASS`` or ``NROWS`` attribute written as free-form metadata would
         make the column unreadable.
     """
@@ -299,11 +299,4 @@ def validate_attribute_names(
             raise ReservedNameError(
                 f"{name!r} is an attribute name H5Col writes itself and cannot "
                 f"be used as producer metadata on column {column!r}"
-            )
-        prefix = _claimed_by(name, layered)
-        if prefix is not None:
-            raise ReservedNameError(
-                f"{name!r} is an attribute name the {prefix} specification "
-                f"reserves in this table group and cannot be used as producer "
-                f"metadata on column {column!r}"
             )

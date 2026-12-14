@@ -21,18 +21,22 @@ to follow [Semantic Versioning](https://semver.org/).
   shows the same under *also follows*.
 
   Describing one with `LayeredHEP` and registering it with `register_hep()` is
-  what lets h5col act on the scoping. In a table that follows the
-  specification, a column or a search-index dataset may no longer take one of
-  its names, and a producer attribute may no longer take one of its attribute
-  names. The checks run as each object is written, so the marker has to be on
-  the group before the columns are created. `h5col.layers` holds the rest —
-  `unregister_hep()`, `registered_heps()`, `marker_attributes()`,
-  `active_heps()`, `reserved_names()`, `reserved_attribute_names()`,
-  `list_column_kinds()` and `unregistered_markers()`.
+  what lets h5col act on the scoping. In a table that follows the specification,
+  a column may take one of its column names but none of its other names, and a
+  search-index dataset may take none of them. Its attribute names are accepted
+  as attributes, including through the `attributes=` of a column spec, since
+  writing them is what the specification defines them for. Its column, group and
+  member names do not stand in the way of an attribute of the same name, because
+  attributes and datasets/groups are separate namespaces. The checks run as each
+  object is written, so the marker has to be on the group before the columns are
+  created. `h5col.layers` holds the rest — `unregister_hep()`,
+  `registered_heps()`, `marker_attributes()`, `active_heps()`,
+  `reserved_names()`, `reserved_column_names()`, `list_column_kinds()` and
+  `unregistered_markers()`.
 
   h5col implements the framework and no particular specification built on it.
-  It never writes a marker attribute, and interprets nothing what a
-  specification defines beyond the scoping above. The new [layered
+  It never writes a marker attribute, and interprets nothing a specification
+  defines beyond the scoping above. The new [layered
   specifications](https://hdfgroup.github.io/h5col/guide/layered-specifications.html)
   chapter covers it.
 

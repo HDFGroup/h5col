@@ -56,6 +56,7 @@ from h5col import LayeredHEP, register_hep
 EXAMPLE = LayeredHEP(
     prefix="EXAMPLE",
     attribute_names={"EXAMPLE_SCALE", "example_detail"},
+    column_names={"EXAMPLE_WEIGHTS"},
     group_names={"EXAMPLE_SIDECAR"},
     member_names={"EXAMPLE_RANGES"},
     kinds={"EXAMPLE_SKETCH", "EXAMPLE_SUMMARY"},
@@ -64,11 +65,11 @@ EXAMPLE = LayeredHEP(
 register_hep(EXAMPLE)
 ```
 
-The four name categories say where each name lives: an attribute anywhere in
-the table, a group directly under the table group, a member inside a list
-column group or another composite, and the `KIND` values its search indexes
-carry. `list_column_kinds` is the subset of `kinds` the specification declares
-to describe list columns.
+Each category says what a name is for: an attribute anywhere in the table, a
+column of the table, a group directly under the table group, a member inside a
+list column group or another composite, and the `KIND` values its search
+indexes carry. `list_column_kinds` is the subset of `kinds` the specification
+declares to describe list columns.
 
 Registration lives in the running process. It writes nothing and changes no
 file — another program reading the same file sees the same bytes whether or
@@ -85,17 +86,24 @@ Nothing above says what an `EXAMPLE_SKETCH` index records or how to build one �
 
 Two things, in a table that carries the matching marker.
 
-**The names are reserved.** A column or a search-index dataset may not be given
-any name the specification defines, and a producer attribute may not be given
-one of its `attribute_names`. Either raises {class}`~h5col.ReservedNameError`,
-from {meth}`~h5col.Table.create`, {meth}`~h5col.Table.add_column` or
-{meth}`~h5col.Table.add_search_index`. The same names are free in a table
-without the marker.
+**The names are kept for what the specification defines them for.** The
+convention reserves a layered name against every use except the one its
+specification gives it. So a column may be called `EXAMPLE_WEIGHTS`, which the
+specification defines as a column, but not `EXAMPLE_SCALE` or
+`EXAMPLE_SIDECAR`, which it defines as an attribute and a group. A search-index
+dataset may take none of the specification's names, since it defines none for
+one. A name used where it does not belong raises
+{class}`~h5col.ReservedNameError`, from {meth}`~h5col.Table.create`,
+{meth}`~h5col.Table.add_column` or {meth}`~h5col.Table.add_search_index`. The
+same names are free in a table without the marker.
 
-Group and member names do not stand in the way of a producer *attribute* of
-the same name: attributes and HDF5 links are separate namespaces, so an
-attribute called `EXAMPLE_SIDECAR` is fine even where a group of that name is
-reserved.
+The specification's attribute names are accepted as attributes, which is what
+they are for. That includes the `attributes=` of a column spec, so a column can
+be created with them already in place.
+
+Column, group and member names do not stand in the way of an *attribute* of the
+same name: attributes and HDF5 links are separate namespaces, so an attribute
+called `EXAMPLE_SIDECAR` is fine even where a group of that name is reserved.
 
 **A list column may carry a search index** of a kind the specification declares
 for list columns — `EXAMPLE_SKETCH` above, but not `EXAMPLE_SUMMARY`. The
@@ -136,7 +144,12 @@ H5Col sets out how a layered specification spells things, and
 - A kind listed for list columns must be one of the specification's own kinds.
 - Nothing may take over a name or kind H5Col itself defines. Those keep their
   meaning in every table group, so `CLASS`, `NROWS` and `CHUNK_MINMAX` are not
-  available to anyone.
+  available to anyone. Neither can a specification list `units`,
+  `units_vocabulary`, `description` or `ordered` among its own attribute names.
+  Its columns carry those attributes like any other column does, with the
+  meaning H5Col gives them: pass `units=` or `description=` in the column spec.
+- One name cannot be both a column and a group, since both would be links of
+  that name in the table group.
 
 A misspelling or a stray list-column kind raises
 {class}`~h5col.SchemaError`; a collision with H5Col's own names raises
@@ -212,13 +225,19 @@ from h5col import ColumnSpec, FilterPipeline, from_name
 
 table.add_column(
     ColumnSpec(
-        name="weights",
+        name="EXAMPLE_WEIGHTS",
         dtype="f4",
         fill_value=float("nan"),
         filters=FilterPipeline(["shuffle", from_name("zstd")]),
     )
 )
 ```
+
+`EXAMPLE_WEIGHTS` is a name the specification defines as a column, in
+`column_names`, so `h5col` accepts it here as a column. In a table carrying the
+marker it refuses the name for a search-index dataset, as described
+[above](#what-registering-buys-you). A column whose name your specification
+leaves to the producer needs no such entry.
 
 Going through the table is critically important because a column is more than
 its dataset. Besides creating the dataset, `add_column` lists the new column in
@@ -243,7 +262,7 @@ with the datatype H5Col specifies rather than whatever h5py defaults are:
 ```python
 from h5col.attrs import write_utf8_attr
 
-column = table["weights"]
+column = table["EXAMPLE_WEIGHTS"]
 write_utf8_attr(column.dataset, "example_detail", "sensor housing B")
 column.dataset.attrs.create("EXAMPLE_SCALE", 0.1)
 ```
@@ -251,9 +270,13 @@ column.dataset.attrs.create("EXAMPLE_SCALE", 0.1)
 `EXAMPLE_SCALE` is a plain number, and h5py already stores one of those the
 way H5Col expects, so it needs no helper.
 
-Write your specification's attributes this way, after the object exists. A
-column's own `attributes=` argument will not take them: in a table carrying
-your marker it refuses the attribute names your specification defines.
+A column spec's `attributes=` takes your specification's attribute names too,
+so `ColumnSpec(..., attributes={"EXAMPLE_SCALE": 0.1})` creates the column with
+the attribute already in place. It writes a `str` as a UTF-8 string and passes
+anything else through NumPy. For any other datatype, pass a NumPy value of that datatype or
+write the attribute afterwards with {mod}`h5col.attrs`. Objects that have no
+`attributes=` to give, such as the table group or an index dataset, get their
+attributes from {mod}`h5col.attrs` as well.
 
 ### Search indexes
 
