@@ -22,6 +22,7 @@ missing
 indexes
 query
 layers
+indexbuilder
 attrs
 datasets
 exceptions
@@ -132,6 +133,9 @@ Layered specifications:
 
    h5col.LayeredHEP
    h5col.register_hep
+   h5col.IndexBuilder
+   h5col.IndexSite
+   h5col.register_index_builder
 ```
 
 If a layered specification needs to write h5col-style attributes, the available

@@ -55,7 +55,9 @@ from h5col import LayeredHEP, register_hep
 
 EXAMPLE = LayeredHEP(
     prefix="EXAMPLE",
-    attribute_names={"EXAMPLE_SCALE", "example_detail"},
+    attribute_names={
+        "EXAMPLE_SCALE", "EXAMPLE_EDGES", "EXAMPLE_BINS", "example_detail"
+    },
     column_names={"EXAMPLE_WEIGHTS"},
     group_names={"EXAMPLE_SIDECAR"},
     member_names={"EXAMPLE_RANGES"},
@@ -79,8 +81,10 @@ specification: a different description under a prefix already taken raises
 {class}`~h5col.ReservedNameError`.
 
 You are telling `h5col` what the specification *claims*, not what it *means*.
-Nothing above says what an `EXAMPLE_SKETCH` index records or how to build one —
-`h5col` neither knows nor needs to.
+Nothing above says what an `EXAMPLE_SKETCH` index records or how to build one,
+and `h5col` does not need to know. If you want it to build and maintain those
+indexes for you, you tell it how separately, with a builder for each kind (see
+[search indexes](#search-indexes), below).
 
 ## What registering buys you
 
@@ -175,11 +179,14 @@ Nested objects are part of that column's encoding, not columns of the table.
 {meth}`~h5col.Table.validate` checks both, raising
 {class}`~h5col.ConformanceError`. {attr}`ListColumn.search_indexes
 <h5col.ListColumn.search_indexes>` reports whatever a list column references,
-and {meth}`~h5col.Table.info` lists it. `h5col` builds none of them: every kind
-it knows how to build describes a column dataset, so
-{meth}`~h5col.Table.add_search_index` still refuses a list column, and
-{meth}`~h5col.Table.refresh_indexes` leaves one alone rather than rebuilding
-it. Using such an index is for whatever implements that specification.
+and {meth}`~h5col.Table.info` lists it.
+
+Once a builder is registered for such a kind, `h5col` builds these indexes with
+{meth}`ListColumn.add_search_index <h5col.ListColumn.add_search_index>` and
+keeps them up to date, exactly as it does indexes over column datasets (see
+[search indexes](#search-indexes), below). Without a builder, it leaves them
+alone. Using such an index to answer a question is for whatever implements
+that specification.
 
 ## A marker h5col has not been told about
 
@@ -280,32 +287,197 @@ attributes from {mod}`h5col.attrs` as well.
 
 ### Search indexes
 
-An index your specification defines is a search index like H5Col's own: a
-dataset in the table's `SEARCH_INDEXES` group, carrying a `KIND` that says
-what it is and the two validity tokens, and listed in the indexed column's
-`SEARCH_INDEX_LIST`. {meth}`~h5col.Table.add_search_index` builds only the
-kinds H5Col defines, so an index of a kind your specification defines is
-yours to put together, from the same parts: its dataset from
-{func}`~h5col.datasets.create_column_dataset`, its attributes from
-{mod}`h5col.attrs`.
+An index of a kind your specification defines has the same outer form as one
+of H5Col's own. It is a dataset in the table's `SEARCH_INDEXES` group, it
+carries a `KIND` that says what it is and the two validity tokens, any
+accompanying datasets sit beside it, and the indexed column lists it in
+`SEARCH_INDEX_LIST`. Only the content differs from one kind to the next: what
+the index records, and how that is worked out from the column.
+
+So the content is all you have to tell `h5col` about. You write a *builder* for
+each of your kinds, a subclass of {class}`~h5col.IndexBuilder`, and register
+it. `h5col` then does everything else, for your kinds exactly as for its own:
+
+- it checks the names of the index and of its accompanying datasets against
+  H5Col's reserved names and your specification's;
+- it creates `GENERATION` and `SEARCH_INDEXES` if the table does not have them
+  yet;
+- it writes `KIND`, `description` and the validity tokens, in the order the
+  convention requires;
+- it links the index from the column's `SEARCH_INDEX_LIST`;
+- and when something fails, it leaves nothing of the index behind.
+
+Here is a builder for the `EXAMPLE_SUMMARY` kind, which in this made-up
+specification counts how many of a column's values fall into each of a few
+equal bins. The bin edges live in an accompanying dataset, and the number of
+bins is a setting chosen when the index is built.
+
+```python
+import h5py
+import numpy as np
+from h5col import IndexBuilder, register_index_builder
+
+
+class SummaryBuilder(IndexBuilder):
+    kind = "EXAMPLE_SUMMARY"
+
+    def accepts(self, site):
+        # Floating-point column datasets only.
+        column = site.column
+        return isinstance(column, h5py.Dataset) and column.dtype.kind == "f"
+
+    def compute(self, site):
+        if site.index is None:  # building: the setting comes with the request
+            bins = site.params.get("bins", 10)
+        else:  # maintaining: read it back from the index
+            bins = int(site.index.attrs["EXAMPLE_BINS"])
+        values = site.column[: site.nrows]
+        values = values[~np.isnan(values)]  # a missing row, NaN, has no bin
+        counts, edges = np.histogram(values, bins=bins)
+        return counts.astype("u8"), edges
+
+    def create(self, site, content):
+        counts, edges = content
+        index = site.create_index(counts.shape, "u8")
+        site.write(index, counts)
+        index.attrs["EXAMPLE_BINS"] = np.uint64(len(counts))
+        edges_ds = site.create_accompanying(f"{site.name}_edges", edges.shape, "f8")
+        site.write(edges_ds, edges)
+        site.link("EXAMPLE_EDGES", edges_ds)
+
+    def fits(self, site, content):
+        counts, edges = content
+        edges_ds = site.accompanying("EXAMPLE_EDGES")
+        return (
+            edges_ds is not None
+            and site.can_hold(site.index, counts.shape, exact=True)
+            and site.can_hold(edges_ds, edges.shape, exact=True)
+        )
+
+    def update(self, site, content):
+        counts, edges = content
+        site.write(site.index, counts, exact=True)
+        site.write(site.accompanying("EXAMPLE_EDGES"), edges, exact=True)
+
+
+register_index_builder("EXAMPLE", SummaryBuilder())
+```
+
+With that registered, a table that follows `EXAMPLE` takes the index like any
+other,
+
+```python
+table.add_search_index("EXAMPLE_WEIGHTS", "EXAMPLE_SUMMARY", params={"bins": 32})
+```
+
+and appends and truncations made with `maintain_indexes=True` keep it up to
+date, as does `refresh_indexes()`.
+
+Each method has one job:
+
+- **`accepts`** says whether the kind can describe a given column, judging from
+  its metadata alone. The default accepts any column dataset and refuses list
+  columns.
+- **`compute`** works out the content for rows `[0, site.nrows)`, and only
+  reads. `site.nrows` is not always the table's `NROWS`: while an append brings
+  the indexes up to date, the table still says how many rows it had, and
+  `site.nrows` is how many it is about to have. Whatever `compute` returns is
+  handed unchanged to the other methods.
+- **`create`** makes the index through the site:
+  {meth}`~h5col.IndexSite.create_index` exactly once,
+  {meth}`~h5col.IndexSite.create_accompanying` for each accompanying dataset,
+  and {meth}`~h5col.IndexSite.link` to point the index at each of them. The
+  datasets get their names only once the whole index is complete, so a
+  failure, or a crash, part of the way leaves nothing behind. Write the content
+  with {meth}`~h5col.IndexSite.write`, as the example does: it refuses a string
+  too long for its dataset instead of cutting it short, which plain assignment
+  through h5py would do.
+- **`fits`** and **`update`** keep an existing index up to date. `fits` only
+  looks: it says whether the new content can be written into the datasets that
+  are there, growing or shrinking them but creating none. `update` then writes
+  it. The site's {meth}`~h5col.IndexSite.can_hold` and
+  {meth}`~h5col.IndexSite.write` do the resizing.
+- **`validate`**, if you write it, is called by {meth}`~h5col.Table.validate`
+  for every valid index of your kind. It raises {class}`~h5col.ConformanceError`
+  when the index does not describe its column, and with `deep=True` it may
+  compare the content with the column's values.
+
+Only `compute` and `create` are required. A builder without `fits` and `update`
+builds indexes but does not maintain them: an append leaves them alone, to be
+disabled by the validity check like any index nobody maintains.
+
+Settings given as `params` reach `compute` and `create` when the index is
+built, and nowhere else. Anything a later rebuild needs to know has to be
+stored on the index, as `EXAMPLE_BINS` is above.
+
+A builder is used only in a table that follows your specification, as its
+marker says, and only while your specification is registered. So register the
+specification first; {func}`~h5col.layers.unregister_hep` forgets its builders
+along with it. To give your kind its own read-side class, set the builder's
+`wrapper` to a subclass of {class}`~h5col.SearchIndex`, and
+{attr}`Table.search_indexes <h5col.Table.search_indexes>` will hand out
+instances of it.
+
+For a kind you declare for list columns, write `accepts` to say yes to a list
+column group, and read whatever members of the group the kind needs, such as
+its `OFFSETS`. The index is then built with {meth}`ListColumn.add_search_index
+<h5col.ListColumn.add_search_index>`.
+
+If a builder raises an exception while an append is bringing the indexes up to
+date, the append stops and commits nothing. Every index it had already started
+on is given tokens that can never pass, and every other index stays as valid
+as it was.
+
+#### Accompanying datasets
+
+A dataset without `KIND` in `SEARCH_INDEXES` is allowed only as an accompanying
+dataset of some index, and the index says so with an object reference. `h5col`
+accepts any object-reference attribute on an index of your kind for this,
+holding a single reference or a 1-D array of them, so you can name the link as
+your specification likes. The natural choice is one of its own attribute
+names, like `EXAMPLE_EDGES` above.
+
+The only names you cannot use are those in H5Col's reserved name catalog, such
+as `VALUES`, which is how a `BITMAP` index points at its values, and H5Col's
+descriptive annotations, such as `units`. H5Col's names keep their meaning in
+every table, so h5col refuses them for anything else your builder writes on the
+index and its accompanying datasets too.
+{func}`~h5col.indexes.accompanying_datasets` lists what an index points at.
+
+#### Without a builder
+
+You can also put an index together yourself:
+
+1. Create its dataset in `SEARCH_INDEXES`, with
+   {func}`~h5col.datasets.create_column_dataset` for a rank-1 dataset or with
+   h5py, and write `KIND` with {func}`~h5col.attrs.write_ascii_token_attr`.
+   A table without indexes has no `SEARCH_INDEXES` group yet, so create it
+   first with `table.group.require_group("SEARCH_INDEXES")`. Nothing on this
+   path checks the dataset's name, so check it yourself with
+   {func}`~h5col.reserved.validate_index_dataset_name`.
+2. Write the content.
+3. Only then call {func}`~h5col.indexes.mark_index_current`, which gives the
+   index the tokens of the table's current state. Writing the tokens before the
+   content would let a half-written index pass the validity check.
+4. Add it to the column's `SEARCH_INDEX_LIST` with
+   {func}`~h5col.indexes.link_index`.
 
 H5Col chunks its own index datasets at a fixed 64 KiB, far smaller than its
 columns, because several of them grow with the number of chunks in the column
 rather than with its rows. Pass `default_chunk_bytes=indexes.INDEX_CHUNK_BYTES`
-when you create yours to size them the same way.
+to `create_column_dataset` to size yours the same way.
+{meth}`~h5col.IndexSite.create_index` already does.
 
-A dataset that accompanies an index carries no `KIND`. h5col recognises one
-only when a search index refers to it through an attribute named `VALUES`, the
-name H5Col's own `BITMAP` uses; any other dataset without a `KIND` in
-`SEARCH_INDEXES` makes {meth}`~h5col.Table.validate` fail. Name the link
-`VALUES` and h5col will accept it.
+`h5col` cannot maintain an index it has no builder for, so an append or a
+truncation leaves such an index to go stale.
 
 ### Datasets that are not columns
 
 {func}`~h5col.datasets.create_column_dataset` is what `Table.create` and
 `add_column` use to build every column. Call it yourself for a growable rank-1
-dataset that is not one of the table's columns: an index dataset, as above, or
-a dataset inside a group your specification defines.
+dataset that is not one of the table's columns. A dataset inside a group your
+specification defines, or the dataset of an index you put together without a
+builder, as above.
 
 ## What h5col will not do
 
@@ -314,5 +486,7 @@ specification is a statement about the whole table's contents, and only the
 producer of that table is in a position to make it.
 
 It will not interpret anything a layered specification defines beyond the
-scoping above. The attributes are yours to read and write, and the indexes are
-yours to use.
+scoping above and the builders you give it. The attributes are yours to read
+and write. `h5col` builds, maintains and checks your indexes through your
+builders, but its queries use only H5Col's own kinds, so answering questions
+with yours is up to your implementation.

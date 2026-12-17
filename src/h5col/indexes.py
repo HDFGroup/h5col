@@ -4,6 +4,13 @@ Like :mod:`h5col.lists`, this engine is file-driven: every operation reads the
 structure it needs from the file, so indexes built in one session are
 maintainable and queryable after reopening.
 
+Every kind of index is built, maintained and checked the same way, through a
+builder (see :mod:`h5col.indexbuilder`) that supplies the content while this
+module does the rest. The builders of H5Col's own ``CHUNK_MINMAX``,
+``SORTED_ROWS`` and ``BITMAP`` live here, and :func:`index_builder` finds the
+one for any kind, including the kinds of a layered specification the table
+follows.
+
 The validity-token protocol (spec, "Index validity tokens") is the backbone:
 
 - ``GENERATION`` (table group) identifies the current state of the column data;
@@ -22,6 +29,7 @@ The validity-token protocol (spec, "Index validity tokens") is the backbone:
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import h5py
@@ -38,7 +46,21 @@ from .attrs import (
     write_uint64_attr,
     write_utf8_attr,
 )
-from .exceptions import ConformanceError, ObjectReferenceError, SchemaError
+from .exceptions import (
+    ConformanceError,
+    ObjectReferenceError,
+    ReservedNameError,
+    SchemaError,
+)
+from .indexbuilder import (
+    _BUILD,
+    _MAINTAIN,
+    _VALIDATE,
+    IndexBuilder,
+    IndexSite,
+    _accompanying_target,
+    _layered_builder,
+)
 from .missing import is_missing
 from .ordering import is_orderable, is_spacepad, min_max, normalize_strings
 from .reserved import (
@@ -60,6 +82,7 @@ from .reserved import (
     KIND_BITMAP,
     KIND_CHUNK_MINMAX,
     KIND_SORTED_ROWS,
+    RESERVED_ATTRIBUTE_NAMES,
     SEARCH_INDEX_KINDS,
     validate_index_dataset_name,
 )
@@ -74,7 +97,9 @@ INDEX_CHUNK_BYTES = 64 << 10
 #: ``CHUNK_MINMAX`` compound fields, in required declaration order.
 MINMAX_FIELDS = ("min", "max", "nan_count", "fill_count", "n")
 
-#: Index kinds this implementation can build and maintain (grows in 4c).
+#: H5Col's own kinds that h5col has builders for. The kinds of a layered
+#: specification are built through the builders registered for them with
+#: :func:`h5col.register_index_builder`.
 SUPPORTED_KINDS = frozenset({KIND_CHUNK_MINMAX, KIND_SORTED_ROWS, KIND_BITMAP})
 
 
@@ -161,16 +186,39 @@ def ensure_generation(table_group: Any) -> int:
     return floor + 1
 
 
+def _carries_leftover_tokens(table_group: Any, generation: int) -> bool:
+    """Whether some index carries ``SOURCE_GENERATION = generation + 1``."""
+    return any(
+        _scalar_uint64(index_ds.attrs, ATTR_SOURCE_GENERATION) == generation + 1
+        for index_ds in search_index_datasets(table_group).values()
+    )
+
+
 def mutation_generation(table_group: Any) -> int | None:
     """The pre-mutation ``GENERATION`` (``g_old``) for append/truncate.
 
-    Strict read: a well-formed token is returned as-is, and an absent one is
-    None (a table that does not carry ``GENERATION`` skips the bump steps). A
-    *malformed* token must not simply be incremented — its lenient integer
-    value bypasses the safety property, because ``g_old + 1`` could equal some
-    index's residue ``SOURCE_GENERATION`` and spuriously validate unverified
-    content once step 5 rewrites the attribute as uint64. It is repaired via
-    :func:`ensure_generation`, which picks a value above every source token.
+    This is step 1 of the mutation protocol. A well-formed token is returned
+    as it is, and an absent one gives None: a table that does not carry
+    ``GENERATION`` skips the steps that change it.
+
+    Two states are repaired first, because incrementing the token as it stands
+    could make an index pass the validity check over content nobody has
+    verified:
+
+    - A *malformed* token. Its lenient integer value plus one could equal some
+      index's leftover ``SOURCE_GENERATION``. It is repaired through
+      :func:`ensure_generation`, which picks a value above every index's token.
+    - *Leftover tokens* from an interrupted mutation. A mutation that stopped
+      after step 4 leaves the indexes it rebuilt with
+      ``SOURCE_GENERATION = g_old + 1``, and the next mutation would commit
+      exactly that value. If it also commits the row count those tokens name,
+      as a retry of the same append does, the leftovers would pass the check
+      whatever content they hold. So ``GENERATION`` is moved two ahead, past
+      the leftovers, and flushed, and the check is made again. Like any
+      spurious increment, this can only disable indexes, never validate one.
+
+    .. versionchanged:: 0.6.0
+       Moves ``GENERATION`` past leftover tokens from an interrupted mutation.
 
     Parameters
     ----------
@@ -178,11 +226,18 @@ def mutation_generation(table_group: Any) -> int | None:
         The table's HDF5 group.
     """
     gen = _scalar_uint64(table_group.attrs, ATTR_GENERATION)
-    if gen is not None:
-        return gen
-    if ATTR_GENERATION in table_group.attrs:
-        return ensure_generation(table_group)
-    return None
+    if gen is None:
+        if ATTR_GENERATION not in table_group.attrs:
+            return None
+        gen = ensure_generation(table_group)
+    moved = False
+    while _carries_leftover_tokens(table_group, gen):
+        gen += 2
+        write_uint64_attr(table_group, ATTR_GENERATION, gen)
+        moved = True
+    if moved:
+        table_group.file.flush()
+    return gen
 
 
 def index_is_valid(index_ds: Any, table_group: Any) -> bool:
@@ -744,423 +799,8 @@ def compute_bitmap(column_ds: Any, nrows: int) -> tuple[np.ndarray, np.ndarray, 
 
 
 # --------------------------------------------------------------------------- #
-# Build, refresh, and mutation maintenance (all families)
+# H5Col's own kinds, as builders
 # --------------------------------------------------------------------------- #
-def _create_index_dataset(
-    si_group: Any, name: str, dtype: np.dtype, length: int
-) -> Any:
-    """Create a rank-1 index dataset, chunked and unlimited so it can grow.
-
-    Parameters
-    ----------
-    si_group:
-        The table's ``SEARCH_INDEXES`` group, which the dataset is created in.
-    name:
-        Name for the new dataset. The caller has already validated it against
-        the reserved names.
-    dtype:
-        Element datatype of the dataset; its item size decides how many
-        elements fit in the ``INDEX_CHUNK_BYTES`` chunk target.
-    length:
-        Initial number of elements. The one dimension is unlimited, so later
-        maintenance can grow the dataset past this.
-    """
-    chunk_len = max(1, INDEX_CHUNK_BYTES // max(1, dtype.itemsize))
-    return si_group.create_dataset(
-        name, shape=(length,), maxshape=(None,), chunks=(chunk_len,), dtype=dtype
-    )
-
-
-def _entries_fit(index_ds: Any, n_entries: int) -> bool:
-    """True if *index_ds* can hold *n_entries* — in place or by growing.
-
-    A foreign index dataset need not be resizable (chunked + unlimited is only
-    a SHOULD); one that cannot fit the new entry count cannot be maintained.
-
-    Parameters
-    ----------
-    index_ds:
-        The existing index dataset a rebuild wants to write into.
-    n_entries:
-        Number of entries the rebuilt content needs room for. Only the first
-        dimension is considered, so this suits the rank-1 families.
-    """
-    if index_ds.shape[0] >= n_entries:
-        return True
-    if index_ds.chunks is None:
-        return False
-    maxlen = index_ds.maxshape[0]
-    return maxlen is None or maxlen >= n_entries
-
-
-def _write_entries(index_ds: Any, entries: np.ndarray) -> None:
-    """Write *entries* into ``[0, len)``, growing the dataset when needed.
-
-    Never shrinks: entries beyond the data-bearing chunk count are permitted
-    tail residue that consumers ignore (spec, "How consumers interpret NROWS").
-
-    Parameters
-    ----------
-    index_ds:
-        The index dataset written into, resized first when it is too short.
-    entries:
-        The recomputed content, written to positions ``[0, len(entries))``. Its
-        datatype is not checked here: the caller establishes the fit with
-        :func:`_index_content_fits` first.
-    """
-    n = len(entries)
-    if index_ds.shape[0] < n:
-        index_ds.resize((n,))
-    if n:
-        index_ds[:n] = entries
-
-
-def _create_bitmap_datasets(
-    si_group: Any, name: str, element_dtype: Any, k: int, n_bytes: int
-) -> tuple[Any, Any]:
-    """Create the bitmap matrix and its accompanying values dataset.
-
-    Parameters
-    ----------
-    si_group:
-        The table's ``SEARCH_INDEXES`` group, which both datasets are created
-        in.
-    name:
-        Name for the bitmap dataset. The values dataset is created beside it as
-        ``<name>_values``; the caller has already validated both names.
-    element_dtype:
-        Datatype of the values dataset, which is the source column's; its item
-        size decides that dataset's chunk length.
-    k:
-        The number of enumerated values: the bitmap's first dimension and the
-        values dataset's length.
-    n_bytes:
-        Bytes per bitmap row, ``ceil(nrows / 8)``, the bitmap's second
-        dimension. Both bitmap dimensions are unlimited.
-    """
-    values_len = max(1, INDEX_CHUNK_BYTES // max(1, np.dtype(element_dtype).itemsize))
-    values_ds = si_group.create_dataset(
-        f"{name}_values",
-        shape=(k,),
-        maxshape=(None,),
-        chunks=(values_len,),
-        dtype=element_dtype,
-    )
-    bitmap_ds = si_group.create_dataset(
-        name,
-        shape=(k, n_bytes),
-        maxshape=(None, None),
-        chunks=(1, INDEX_CHUNK_BYTES),
-        dtype=np.uint8,
-    )
-    return bitmap_ds, values_ds
-
-
-def _exactly_resizable(dataset: Any, shape: tuple[int, ...]) -> bool:
-    """True if *dataset* holds exactly *shape* now or can be resized to it.
-
-    Unlike the grow-only families, a bitmap's first dimension is ``K``, the
-    number of indexed values — a length *defined by* the datasets themselves,
-    so stale residue rows would masquerade as indexed values. Rebuilds
-    therefore resize to the exact shape, which requires a chunked dataset (or
-    one that already matches).
-
-    Parameters
-    ----------
-    dataset:
-        The existing dataset a rebuild wants to write into. Nothing is resized
-        here; this only reports whether the resize would be possible.
-    shape:
-        The exact shape the rebuilt content needs. A rank differing from the
-        dataset's is False, since no resize can reconcile the two.
-    """
-    if dataset.shape == shape:
-        return True
-    if dataset.chunks is None or len(dataset.shape) != len(shape):
-        return False
-    return all(
-        m is None or m >= s for m, s in zip(dataset.maxshape, shape, strict=True)
-    )
-
-
-def create_chunk_minmax(
-    table_group: Any,
-    column_ds: Any,
-    *,
-    name: str | None = None,
-    description: str | None = None,
-) -> Any:
-    """Build a ``CHUNK_MINMAX`` index over *column_ds* and link it.
-
-    Building over an already-committed table state writes the index content
-    first and the current-valued tokens last, so a crash mid-build leaves a
-    dataset that fails the validity check.
-
-    Parameters
-    ----------
-    table_group:
-        The table's HDF5 group. The index is created under its
-        ``SEARCH_INDEXES`` group, which is created when absent.
-    column_ds:
-        The column dataset to index.
-    name:
-        Name for the index dataset. None derives one from the column name and
-        the kind; the name carries no meaning, the linkage is the object
-        reference in the column's ``SEARCH_INDEX_LIST``.
-    description:
-        Free text stored on the index as its ``DESCRIPTION`` attribute.
-
-    Raises
-    ------
-    ConformanceError
-        If the table group has no ``NROWS`` attribute.
-    SchemaError
-        If the column's datatype is unsupported, or ``SEARCH_INDEXES`` already
-        holds a dataset of the chosen name.
-    ReservedNameError
-        If *name* is a H5Col reserved name, or one reserved by a layered
-        specification the table group says it follows.
-    """
-    nrows = read_uint64_attr(table_group, ATTR_NROWS)
-    if nrows is None:
-        raise ConformanceError("table group has no NROWS attribute")
-    if not supported_minmax_dtype(column_ds.dtype):
-        raise SchemaError(
-            f"cannot build CHUNK_MINMAX over column {column_ds.name!r} with "
-            f"dtype {column_ds.dtype!r}"
-        )
-
-    if name is None:
-        col_name = column_ds.name.rsplit("/", 1)[-1]
-        name = f"{col_name}__chunk_minmax"
-    validate_index_dataset_name(name, layers.reserved_names(table_group))
-
-    # GENERATION comes first when the table did not previously carry it, so
-    # the tokens written below have something to be compared against.
-    generation = ensure_generation(table_group)
-    si_group = table_group.require_group(GROUP_SEARCH_INDEXES)
-    if name in si_group:
-        raise SchemaError(f"SEARCH_INDEXES already contains a dataset {name!r}")
-
-    entries = compute_chunk_minmax(column_ds, nrows)
-    index_ds = _create_index_dataset(si_group, name, entries.dtype, len(entries))
-    try:
-        if len(entries):
-            index_ds[...] = entries
-        write_ascii_token_attr(index_ds, ATTR_KIND, KIND_CHUNK_MINMAX)
-        if description is not None:
-            write_utf8_attr(index_ds, ATTR_DESCRIPTION, description)
-        # Content before tokens: the index becomes valid only once complete.
-        _write_tokens(index_ds, generation, nrows)
-        references.append_ref_to_array_attr(column_ds, ATTR_SEARCH_INDEX_LIST, index_ds)
-    except BaseException:
-        # Do not leave a half-built dataset behind (a KIND-less dataset in
-        # SEARCH_INDEXES would violate consistency rule 3).
-        del si_group[name]
-        raise
-    table_group.file.flush()
-    return index_ds
-
-
-def create_sorted_rows(
-    table_group: Any,
-    column_ds: Any,
-    *,
-    name: str | None = None,
-    description: str | None = None,
-) -> Any:
-    """Build a ``SORTED_ROWS`` index over *column_ds* and link it.
-
-    Building over an already-committed table state writes the index content
-    first and the current-valued tokens last, so a crash mid-build leaves a
-    dataset that fails the validity check.
-
-    Parameters
-    ----------
-    table_group:
-        The table's HDF5 group. The index is created under its
-        ``SEARCH_INDEXES`` group, which is created when absent.
-    column_ds:
-        The column dataset to index.
-    name:
-        Name for the index dataset. None derives one from the column name and
-        the kind; the name carries no meaning, the linkage is the object
-        reference in the column's ``SEARCH_INDEX_LIST``.
-    description:
-        Free text stored on the index as its ``DESCRIPTION`` attribute.
-
-    Raises
-    ------
-    ConformanceError
-        If the table group has no ``NROWS`` attribute.
-    SchemaError
-        If the column's datatype is unsupported, or ``SEARCH_INDEXES`` already
-        holds a dataset of the chosen name.
-    ReservedNameError
-        If *name* is a H5Col reserved name, or one reserved by a layered
-        specification the table group says it follows.
-    """
-    nrows = read_uint64_attr(table_group, ATTR_NROWS)
-    if nrows is None:
-        raise ConformanceError("table group has no NROWS attribute")
-    if not supported_index_dtype(column_ds.dtype):
-        raise SchemaError(
-            f"cannot build SORTED_ROWS over column {column_ds.name!r} with "
-            f"dtype {column_ds.dtype!r}"
-        )
-
-    if name is None:
-        col_name = column_ds.name.rsplit("/", 1)[-1]
-        name = f"{col_name}__sorted_rows"
-    validate_index_dataset_name(name, layers.reserved_names(table_group))
-
-    generation = ensure_generation(table_group)
-    si_group = table_group.require_group(GROUP_SEARCH_INDEXES)
-    if name in si_group:
-        raise SchemaError(f"SEARCH_INDEXES already contains a dataset {name!r}")
-
-    perm, fill_tail, nan_tail = compute_sorted_rows(column_ds, nrows)
-    index_ds = _create_index_dataset(si_group, name, np.dtype("<u8"), nrows)
-    try:
-        if nrows:
-            index_ds[...] = perm
-        write_ascii_token_attr(index_ds, ATTR_KIND, KIND_SORTED_ROWS)
-        if description is not None:
-            write_utf8_attr(index_ds, ATTR_DESCRIPTION, description)
-        write_uint64_attr(index_ds, ATTR_FILL_TAIL_LENGTH, fill_tail)
-        write_uint64_attr(index_ds, ATTR_NAN_TAIL_LENGTH, nan_tail)
-        write_bool_attr(index_ds, ATTR_ORDERED, True)
-        # Content before tokens: the index becomes valid only once complete.
-        _write_tokens(index_ds, generation, nrows)
-        references.append_ref_to_array_attr(column_ds, ATTR_SEARCH_INDEX_LIST, index_ds)
-    except BaseException:
-        del si_group[name]
-        raise
-    table_group.file.flush()
-    return index_ds
-
-
-def create_bitmap(
-    table_group: Any,
-    column_ds: Any,
-    *,
-    name: str | None = None,
-    description: str | None = None,
-) -> Any:
-    """Build a ``BITMAP`` index over *column_ds*, with its values dataset.
-
-    The accompanying values dataset is created as ``<name>_values`` next to
-    the bitmap (its name carries no meaning; the linkage is the bitmap's
-    scalar ``VALUES`` object reference). The enumeration is the distinct
-    non-missing values in H5Col order, so ``ordered`` is true; ``exhaustive``
-    is true unless the column holds non-missing NaN elements, which IEEE 754
-    equality makes impossible to enumerate.
-
-    Parameters
-    ----------
-    table_group:
-        The table's HDF5 group. The index is created under its
-        ``SEARCH_INDEXES`` group, which is created when absent.
-    column_ds:
-        The column dataset to index.
-    name:
-        Name for the index dataset. None derives one from the column name and
-        the kind; the name carries no meaning, the linkage is the object
-        reference in the column's ``SEARCH_INDEX_LIST``.
-    description:
-        Free text stored on the index as its ``DESCRIPTION`` attribute.
-
-    Raises
-    ------
-    ConformanceError
-        If the table group has no ``NROWS`` attribute.
-    SchemaError
-        If the column's datatype is unsupported, or ``SEARCH_INDEXES`` already
-        holds the bitmap name or its ``<name>_values`` name.
-    ReservedNameError
-        If *name* (or ``<name>_values``) is a H5Col reserved name, or one
-        reserved by a layered specification the table group says it follows.
-    """
-    nrows = read_uint64_attr(table_group, ATTR_NROWS)
-    if nrows is None:
-        raise ConformanceError("table group has no NROWS attribute")
-    if not supported_index_dtype(column_ds.dtype):
-        raise SchemaError(
-            f"cannot build BITMAP over column {column_ds.name!r} with "
-            f"dtype {column_ds.dtype!r}"
-        )
-
-    if name is None:
-        col_name = column_ds.name.rsplit("/", 1)[-1]
-        name = f"{col_name}__bitmap"
-    validate_index_dataset_name(name, layers.reserved_names(table_group))
-    validate_index_dataset_name(
-        f"{name}_values", layers.reserved_names(table_group)
-    )
-
-    generation = ensure_generation(table_group)
-    si_group = table_group.require_group(GROUP_SEARCH_INDEXES)
-    for taken in (name, f"{name}_values"):
-        if taken in si_group:
-            raise SchemaError(f"SEARCH_INDEXES already contains a dataset {taken!r}")
-
-    values, bits, exhaustive = compute_bitmap(column_ds, nrows)
-    try:
-        bitmap_ds, values_ds = _create_bitmap_datasets(
-            si_group, name, column_ds.dtype, len(values), bitmap_bytes(nrows)
-        )
-        if len(values):
-            values_ds[...] = values
-            bitmap_ds[...] = bits
-        write_ascii_token_attr(bitmap_ds, ATTR_KIND, KIND_BITMAP)
-        if description is not None:
-            write_utf8_attr(bitmap_ds, ATTR_DESCRIPTION, description)
-        references.write_ref_attr(bitmap_ds, ATTR_VALUES, values_ds)
-        write_bool_attr(bitmap_ds, ATTR_ORDERED, True)
-        write_bool_attr(bitmap_ds, ATTR_EXHAUSTIVE, exhaustive)
-        # Content before tokens: the index becomes valid only once complete.
-        _write_tokens(bitmap_ds, generation, nrows)
-        references.append_ref_to_array_attr(
-            column_ds, ATTR_SEARCH_INDEX_LIST, bitmap_ds
-        )
-    except BaseException:
-        # A failure at any point (even between the two creations) must not
-        # leave a KIND-less or token-less dataset behind (rules 3 and 12).
-        for leftover in (name, f"{name}_values"):
-            if leftover in si_group:
-                del si_group[leftover]
-        raise
-    table_group.file.flush()
-    return bitmap_ds
-
-
-# --------------------------------------------------------------------------- #
-# Rebuild machinery shared by refresh and mutation maintenance
-# --------------------------------------------------------------------------- #
-def _compute_index_content(kind: str, column_ds: Any, nrows: int) -> Any:
-    """Recompute the content of one index (read-only, never touches tokens).
-
-    Parameters
-    ----------
-    kind:
-        The index's ``KIND`` value, which selects the family and so the shape
-        of the result. A kind this implementation does not build raises
-        ``SchemaError``.
-    column_ds:
-        The column dataset the content is derived from.
-    nrows:
-        The row count to compute against; rows at or above it are reserved
-        storage and are not indexed.
-    """
-    if kind == KIND_CHUNK_MINMAX:
-        return compute_chunk_minmax(column_ds, nrows)
-    if kind == KIND_SORTED_ROWS:
-        return compute_sorted_rows(column_ds, nrows)
-    if kind == KIND_BITMAP:
-        return compute_bitmap(column_ds, nrows)
-    raise SchemaError(f"cannot rebuild search-index kind {kind!r}")
-
-
 def _minmax_dtype_compatible(index_dtype: np.dtype, column_dtype: Any) -> bool:
     """True if a ``CHUNK_MINMAX`` compound dtype can hold entries losslessly.
 
@@ -1188,110 +828,170 @@ def _minmax_dtype_compatible(index_dtype: np.dtype, column_dtype: Any) -> bool:
     ) and _same_element_dtype(index_dtype["max"], column_dtype)
 
 
-def _index_content_fits(
-    kind: str,
-    table_group: Any,
-    index_ds: Any,
-    column_ds: Any,
-    content: Any,
-    nrows: int,
-) -> bool:
-    """True if the recomputed *content* can be written into *index_ds*.
+class _H5ColBuilder(IndexBuilder):
+    """What H5Col's own kinds share: each describes a column dataset's values."""
 
-    A foreign index dataset need not be resizable (chunked + unlimited is only
-    a SHOULD), may be too narrow to address every row, hold a datatype the
-    content cannot be written into losslessly, or lack a usable values
-    dataset; such an index cannot be maintained and is left untouched.
+    def accepts(self, site: IndexSite) -> bool:
+        return isinstance(site.column, h5py.Dataset) and supported_index_dtype(
+            site.column.dtype
+        )
 
-    Parameters
-    ----------
-    kind:
-        The index's ``KIND`` value, which selects the checks that apply. Any
-        kind outside the three supported families is False.
-    table_group:
-        The table's HDF5 group, used only to resolve a ``BITMAP`` index's
-        ``VALUES`` reference.
-    index_ds:
-        The existing index dataset the content would be written into.
-    column_ds:
-        The column the index covers, whose datatype the index's element or
-        field datatype has to match.
-    content:
-        The recomputed content from :func:`_compute_index_content`, in whatever
-        shape that kind returns.
-    nrows:
-        The row count the content was computed for. It matters for
-        ``SORTED_ROWS``, whose datatype must be able to address ``nrows - 1``
-        and whose extent must reach ``nrows``.
-    """
-    if kind == KIND_CHUNK_MINMAX:
+
+class _ChunkMinMaxBuilder(_H5ColBuilder):
+    """``CHUNK_MINMAX``: the bounds and counts of each chunk of a column."""
+
+    kind = KIND_CHUNK_MINMAX
+
+    def compute(self, site: IndexSite) -> np.ndarray:
+        return compute_chunk_minmax(site.column, site.nrows)
+
+    def create(self, site: IndexSite, content: np.ndarray) -> None:
+        index_ds = site.create_index((len(content),), content.dtype)
+        if len(content):
+            index_ds[...] = content
+
+    def fits(self, site: IndexSite, content: np.ndarray) -> bool:
+        index_ds = site.index
         return (
             index_ds.ndim == 1
-            and _minmax_dtype_compatible(index_ds.dtype, column_ds.dtype)
-            and _entries_fit(index_ds, len(content))
+            and _minmax_dtype_compatible(index_ds.dtype, site.column.dtype)
+            and site.can_hold(index_ds, (len(content),))
         )
-    if kind == KIND_SORTED_ROWS:
+
+    def update(self, site: IndexSite, content: np.ndarray) -> None:
+        # Never shrinks: entries past the data-bearing chunk count are tail
+        # residue that consumers ignore.
+        site.write(site.index, content)
+
+    def validate(self, site: IndexSite, *, deep: bool) -> None:
+        index_ds, col_ds, nrows = site.index, site.column, site.nrows
+        _validate_minmax_structure(index_ds, col_ds, nrows, site.name)
+        # A conformant foreign index over a dtype this builder cannot recompute
+        # (variable-length strings, say) has nothing to be compared with.
+        if deep and supported_index_dtype(col_ds.dtype):
+            n_chunks = data_chunk_count(col_ds, nrows)
+            expected = compute_chunk_minmax(col_ds, nrows)
+            if not _minmax_entries_equal(index_ds[:n_chunks], expected):
+                raise ConformanceError(
+                    f"CHUNK_MINMAX {site.name!r} content does not describe its "
+                    "column (deep check)"
+                )
+
+
+def _write_sorted_rows_attrs(index_ds: Any, fill_tail: int, nan_tail: int) -> None:
+    """Write a ``SORTED_ROWS`` index's tail lengths and its ``ordered`` claim.
+
+    The permutation h5col builds is total, so the mandatory ``ordered`` claim
+    is always this producer's to assert, even over an index another writer
+    left without it.
+    """
+    write_uint64_attr(index_ds, ATTR_FILL_TAIL_LENGTH, fill_tail)
+    write_uint64_attr(index_ds, ATTR_NAN_TAIL_LENGTH, nan_tail)
+    write_bool_attr(index_ds, ATTR_ORDERED, True)
+
+
+class _SortedRowsBuilder(_H5ColBuilder):
+    """``SORTED_ROWS``: the row positions of a column in value order."""
+
+    kind = KIND_SORTED_ROWS
+
+    def compute(self, site: IndexSite) -> tuple[np.ndarray, int, int]:
+        return compute_sorted_rows(site.column, site.nrows)
+
+    def create(self, site: IndexSite, content: tuple[np.ndarray, int, int]) -> None:
+        perm, fill_tail, nan_tail = content
+        index_ds = site.create_index((site.nrows,), np.dtype("<u8"))
+        if site.nrows:
+            index_ds[...] = perm
+        _write_sorted_rows_attrs(index_ds, fill_tail, nan_tail)
+
+    def fits(self, site: IndexSite, content: tuple[np.ndarray, int, int]) -> bool:
+        index_ds, nrows = site.index, site.nrows
         if index_ds.ndim != 1 or index_ds.dtype.kind != "u":
             return False
+        # The datatype has to be able to address the last row.
         if nrows and int(np.iinfo(index_ds.dtype).max) < nrows - 1:
             return False
-        return _entries_fit(index_ds, nrows)
-    if kind == KIND_BITMAP:
+        return site.can_hold(index_ds, (nrows,))
+
+    def update(self, site: IndexSite, content: tuple[np.ndarray, int, int]) -> None:
+        perm, fill_tail, nan_tail = content
+        site.write(site.index, perm.astype(site.index.dtype))
+        _write_sorted_rows_attrs(site.index, fill_tail, nan_tail)
+
+    def validate(self, site: IndexSite, *, deep: bool) -> None:
+        index_ds, col_ds, nrows = site.index, site.column, site.nrows
+        _validate_sorted_rows_structure(index_ds, col_ds, nrows, site.name)
+        if deep and supported_index_dtype(col_ds.dtype):
+            perm, fill_tail, nan_tail = compute_sorted_rows(col_ds, nrows)
+            stored_perm = index_ds[:nrows].astype(np.uint64)
+            if (
+                not np.array_equal(stored_perm, perm)
+                or int(index_ds.attrs[ATTR_FILL_TAIL_LENGTH]) != fill_tail
+                or int(index_ds.attrs[ATTR_NAN_TAIL_LENGTH]) != nan_tail
+            ):
+                raise ConformanceError(
+                    f"SORTED_ROWS {site.name!r} content does not describe its "
+                    "column (deep check)"
+                )
+
+
+class _BitmapBuilder(_H5ColBuilder):
+    """``BITMAP``: one row of bits per distinct value, with a values dataset."""
+
+    kind = KIND_BITMAP
+
+    def compute(self, site: IndexSite) -> tuple[np.ndarray, np.ndarray, bool]:
+        return compute_bitmap(site.column, site.nrows)
+
+    def create(
+        self, site: IndexSite, content: tuple[np.ndarray, np.ndarray, bool]
+    ) -> None:
+        values, bits, exhaustive = content
+        # The values dataset holds "the same datatype as the source column":
+        # the HDF5 datatype, so it is copied from the column, not rebuilt from
+        # its NumPy view.
+        values_ds = site.create_accompanying(
+            f"{site.name}_values", (len(values),), like=site.column
+        )
+        bitmap_ds = site.create_index(
+            bits.shape, np.uint8, chunks=(1, INDEX_CHUNK_BYTES)
+        )
+        if len(values):
+            values_ds[...] = values
+            bitmap_ds[...] = bits
+        # VALUES is the link H5Col assigns to BITMAP, so it is written here
+        # directly rather than through IndexSite.link, which keeps H5Col's
+        # attribute names away from other kinds.
+        references.write_ref_attr(bitmap_ds, ATTR_VALUES, values_ds)
+        write_bool_attr(bitmap_ds, ATTR_ORDERED, True)
+        write_bool_attr(bitmap_ds, ATTR_EXHAUSTIVE, exhaustive)
+
+    def fits(
+        self, site: IndexSite, content: tuple[np.ndarray, np.ndarray, bool]
+    ) -> bool:
         values, bits, _ = content
+        index_ds = site.index
         if index_ds.ndim != 2 or index_ds.dtype != np.uint8:
             return False
-        values_ds = bitmap_values_dataset(table_group, index_ds)
+        values_ds = bitmap_values_dataset(site.table_group, index_ds)
         if values_ds is None:
             return False
-        # The spec requires the values dataset to hold "the same datatype as
-        # the source column" — the *HDF5* datatype, so character set and enum
-        # identity matter, not just the NumPy view of them.
-        if not values_ds.id.get_type().equal(column_ds.id.get_type()):
+        if not values_ds.id.get_type().equal(site.column.id.get_type()):
             return False
-        return _exactly_resizable(values_ds, values.shape) and _exactly_resizable(
-            index_ds, bits.shape
+        # Both extents are exact: K is the number of indexed values, so rows
+        # left over from a longer enumeration would read as indexed values.
+        return site.can_hold(values_ds, values.shape, exact=True) and site.can_hold(
+            index_ds, bits.shape, exact=True
         )
-    return False
 
-
-def _write_index_content(
-    kind: str, table_group: Any, index_ds: Any, content: Any
-) -> None:
-    """Write recomputed *content* into *index_ds* (fit already verified).
-
-    Parameters
-    ----------
-    kind:
-        The index's ``KIND`` value, which selects the family. A kind this
-        implementation does not build raises ``SchemaError``.
-    table_group:
-        The table's HDF5 group, used only to resolve a ``BITMAP`` index's
-        ``VALUES`` reference.
-    index_ds:
-        The index dataset written to, along with the family's semantic
-        attributes (the ``SORTED_ROWS`` tail lengths, ``ORDERED``,
-        ``EXHAUSTIVE``). The validity tokens are not touched here.
-    content:
-        The recomputed content from :func:`_compute_index_content` for this
-        kind, which the caller has already confirmed fits.
-    """
-    if kind == KIND_CHUNK_MINMAX:
-        _write_entries(index_ds, content)
-        return
-    if kind == KIND_SORTED_ROWS:
-        perm, fill_tail, nan_tail = content
-        _write_entries(index_ds, perm.astype(index_ds.dtype))
-        write_uint64_attr(index_ds, ATTR_FILL_TAIL_LENGTH, fill_tail)
-        write_uint64_attr(index_ds, ATTR_NAN_TAIL_LENGTH, nan_tail)
-        # The rebuilt permutation is total, so the mandatory `ordered` claim
-        # is this producer's to (re)assert — a foreign index missing it would
-        # otherwise be stamped valid in a state validate() rejects.
-        write_bool_attr(index_ds, ATTR_ORDERED, True)
-        return
-    if kind == KIND_BITMAP:
+    def update(
+        self, site: IndexSite, content: tuple[np.ndarray, np.ndarray, bool]
+    ) -> None:
         values, bits, exhaustive = content
-        values_ds = bitmap_values_dataset(table_group, index_ds)
-        if values_ds is None:  # unreachable after _index_content_fits
+        index_ds = site.index
+        values_ds = bitmap_values_dataset(site.table_group, index_ds)
+        if values_ds is None:  # fits() has already checked
             raise SchemaError(f"bitmap {index_ds.name!r} has no usable values dataset")
         if values_ds.shape != values.shape:
             values_ds.resize(values.shape)
@@ -1300,54 +1000,786 @@ def _write_index_content(
         if len(values):
             values_ds[...] = values
             index_ds[...] = bits
-        # The rebuilt enumeration is sorted and complete, so the semantic
-        # claims are this producer's, whatever the previous writer declared.
+        # The rebuilt enumeration is sorted and complete, so both claims are
+        # this producer's, whatever the previous writer declared.
         write_bool_attr(index_ds, ATTR_ORDERED, True)
         write_bool_attr(index_ds, ATTR_EXHAUSTIVE, exhaustive)
-        return
-    raise SchemaError(f"cannot rebuild search-index kind {kind!r}")
+
+    def validate(self, site: IndexSite, *, deep: bool) -> None:
+        tg, index_ds, col_ds, nrows = (
+            site.table_group,
+            site.index,
+            site.column,
+            site.nrows,
+        )
+        _validate_bitmap_structure(tg, index_ds, col_ds, nrows, site.name)
+        if deep and supported_index_dtype(col_ds.dtype):
+            _deep_check_bitmap(tg, index_ds, col_ds, nrows, site.name)
 
 
-def _refresh_one(
-    table_group: Any, index_ds: Any, column_ds: Any, nrows: int, generation: int
-) -> bool:
-    """Rebuild one index over committed state: content first, tokens last.
+_H5COL_BUILDERS: dict[str, IndexBuilder] = {
+    builder.kind: builder
+    for builder in (_ChunkMinMaxBuilder(), _SortedRowsBuilder(), _BitmapBuilder())
+}
 
-    Returns False — leaving the index entirely untouched, tokens included —
-    when this producer cannot rebuild it (unsupported kind, unsupported
-    element dtype, or content that does not fit the existing datasets).
+
+def index_builder(table_group: Any, kind: str | None) -> IndexBuilder | None:
+    """The builder h5col uses for *kind* in this table, or None if it has none.
+
+    For one of H5Col's own kinds that h5col builds, the answer is h5col's own
+    builder, in any table. For a kind a specification layered on H5Col
+    defines, it is the builder registered for it with
+    :func:`h5col.register_index_builder`, but only in a table that follows
+    that specification. Every other kind gets None, and h5col leaves its
+    indexes alone.
+
+    .. versionadded:: 0.6.0
 
     Parameters
     ----------
     table_group:
-        The table's HDF5 group. Used only to resolve a ``BITMAP`` index's
-        ``VALUES`` reference while checking the fit and writing the content;
-        its ``GENERATION`` and ``NROWS`` attributes are not read here.
-    index_ds:
-        The index dataset to rebuild. Its ``KIND`` selects the family, and both
-        the recomputed content and the validity tokens are written to it.
-    column_ds:
-        The column dataset the index covers. Its data is what the content is
-        recomputed from, and its element dtype decides whether this producer
-        can rebuild the index at all.
-    nrows:
-        The table's committed row count to rebuild against, also written as the
-        ``SOURCE_NROWS`` token. The caller reads it from the table group and
-        passes it in, so a batch refresh reads it once for every index.
-    generation:
-        The table's current ``GENERATION``, written as the ``SOURCE_GENERATION``
-        token once the content is in place. Together with *nrows* it is what
-        makes the rebuilt index pass the validity check.
+        The table's HDF5 group.
+    kind:
+        The ``KIND`` value, or None for a missing or malformed one.
     """
+    if kind is None:
+        return None
+    if kind in _H5COL_BUILDERS:
+        return _H5COL_BUILDERS[kind]
+    if kind in SEARCH_INDEX_KINDS:
+        return None
+    return _layered_builder(table_group, kind)
+
+
+def _no_builder_reason(table_group: Any, kind: str) -> str:
+    """Why :func:`index_builder` found nothing for *kind*, for an error message."""
+    if kind in SEARCH_INDEX_KINDS:
+        return f"h5col has not implemented building {kind} search indexes"
+    defining = [h for h in layers.active_heps(table_group) if kind in h.kinds]
+    if len(defining) > 1:
+        prefixes = sorted(h.prefix for h in defining)
+        return (
+            f"{kind} is defined by more than one specification the table follows "
+            f"({', '.join(prefixes)}), so it has no single meaning here"
+        )
+    if defining:
+        return (
+            f"no builder is registered for {kind}, a kind of the "
+            f"{defining[0].prefix} specification"
+        )
+    known = sorted(
+        h.prefix for h in layers.registered_heps().values() if kind in h.kinds
+    )
+    if known:
+        return (
+            f"{kind} is a kind of the {known[0]} specification, which this table "
+            "does not say it follows"
+        )
+    return (
+        f"{kind} is not a search-index kind of H5Col or of any specification "
+        "h5col has been told this table follows"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Building an index of any kind
+# --------------------------------------------------------------------------- #
+def _counted_references(index_ds: Any, kind: str | None) -> list[Any]:
+    """The object references on *index_ds* that may point at accompanying data.
+
+    ``BITMAP`` points at its values dataset through a single ``VALUES``
+    reference and at nothing else. The other kinds H5Col defines have no
+    accompanying datasets at all. Any other kind, whether a specification
+    h5col knows about defines it or not, may point at its accompanying
+    datasets through any object-reference attribute, holding one reference or
+    a 1-D array of them.
+    """
+    attrs = index_ds.attrs
+    if kind == KIND_BITMAP:
+        if ATTR_VALUES not in attrs:
+            return []
+        ref = attrs[ATTR_VALUES]
+        return [ref] if isinstance(ref, h5py.h5r.Reference) else []
+    if kind in SEARCH_INDEX_KINDS:
+        return []
+    found: list[Any] = []
+    for attr in attrs:
+        try:
+            dtype = attrs.get_id(attr).dtype
+        except (KeyError, TypeError, ValueError):
+            continue
+        if h5py.check_ref_dtype(dtype) is not h5py.Reference:
+            continue
+        value = attrs[attr]
+        if isinstance(value, h5py.h5r.Reference):
+            found.append(value)
+            continue
+        arr = np.asarray(value)
+        if arr.ndim == 1:
+            found.extend(r for r in arr if isinstance(r, h5py.h5r.Reference))
+    return found
+
+
+#: Attributes h5col itself writes on every index. A builder writing them does
+#: no harm, as h5col writes them again, but every other catalog name is off
+#: limits to a builder of another kind.
+_TOKEN_AND_KIND = frozenset({ATTR_KIND, ATTR_SOURCE_GENERATION, ATTR_SOURCE_NROWS})
+
+
+def _refuse_catalog_attributes(kind: str, *datasets: Any) -> None:
+    """Refuse H5Col catalog attribute names a layered builder wrote.
+
+    H5Col's own builders write the attributes H5Col assigns to their kinds,
+    ``VALUES`` among them, so only the builders of other kinds are checked.
+    """
+    if kind in SEARCH_INDEX_KINDS:
+        return
+    for dataset in datasets:
+        taken = sorted(
+            (set(dataset.attrs) & RESERVED_ATTRIBUTE_NAMES) - _TOKEN_AND_KIND
+        )
+        if taken:
+            raise ReservedNameError(
+                f"the {kind} builder wrote {taken} on {dataset.name or 'a dataset'}; "
+                "those are names H5Col gives a meaning of its own"
+            )
+
+
+def accompanying_datasets(table_group: Any, index_ds: Any) -> list[Any]:
+    """The accompanying datasets *index_ds* points at, as the convention links them.
+
+    A dataset in ``SEARCH_INDEXES`` without ``KIND`` is an accompanying dataset
+    only if some search index needs it, and the only way an index can say so
+    is an object reference. A ``BITMAP`` index points at its values dataset
+    through ``VALUES``. An index of any kind H5Col does not define may point
+    at its accompanying datasets through any object-reference attribute,
+    holding a single reference or a 1-D array of them, so h5col recognises
+    them without having to be told how each kind names its links.
+
+    References that do not resolve, or resolve to anything but a dataset
+    without ``KIND`` in this table's ``SEARCH_INDEXES``, are skipped.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group.
+    index_ds:
+        A search-index dataset.
+    """
+    found: dict[str, Any] = {}
+    for ref in _counted_references(index_ds, index_kind(index_ds)):
+        target = _accompanying_target(table_group, ref)
+        if target is not None:
+            found.setdefault(target.name, target)
+    return list(found.values())
+
+
+def create_index(
+    table_group: Any,
+    column: Any,
+    kind: str,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    params: Mapping[str, Any] | None = None,
+) -> Any:
+    """Build a search index of *kind* over *column*, and link it to the column.
+
+    Any kind with a builder can be built: H5Col's own ``CHUNK_MINMAX``,
+    ``SORTED_ROWS`` and ``BITMAP``, and the kinds of a specification layered
+    on H5Col that the table follows, once a builder is registered for them
+    (see :func:`h5col.register_index_builder`). A list column
+    takes only a kind its specification declares for list columns.
+
+    The builder works out the content and creates the datasets; h5col does the
+    rest. The datasets stay unnamed until the index is complete, then h5col
+    writes ``KIND``, the description and the validity tokens, links the index
+    and its accompanying datasets into ``SEARCH_INDEXES``, and adds the index
+    to the column's ``SEARCH_INDEX_LIST``. Building over an unchanged table is
+    not a mutation: ``GENERATION`` is created when absent, never incremented.
+    If anything fails, nothing of the index is left in the file.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group.
+    column:
+        The column to index: a column dataset of the table, or one of its
+        top-level list column groups.
+    kind:
+        The ``KIND`` of the index.
+    name:
+        Name for the index dataset. None derives one from the column name and
+        the kind, ``<column>__<kind in lowercase>``. The name carries no
+        meaning; the linkage is the object reference in ``SEARCH_INDEX_LIST``.
+    description:
+        Free text stored on the index as its ``description`` attribute.
+    params:
+        Settings for the builder, which H5Col's own kinds do not take. A
+        builder that needs them again to rebuild the index stores them on it.
+
+    Returns
+    -------
+    h5py.Dataset
+        The index dataset.
+
+    Raises
+    ------
+    ConformanceError
+        If the table group has no ``NROWS`` attribute.
+    SchemaError
+        If *column* is not a column of the table; h5col has no builder for
+        *kind* in this table; *kind* does not apply to the column, as with a
+        list column and a kind not declared for list columns, or a datatype
+        the builder does not support; *params* are given for one of H5Col's
+        own kinds; ``SEARCH_INDEXES`` already holds a dataset of a chosen
+        name; or the builder does not create the index as its contract says.
+    ReservedNameError
+        If the name of the index or of an accompanying dataset is a H5Col
+        reserved name, or one reserved by a layered specification the table
+        group says it follows.
+    """
+    nrows = read_uint64_attr(table_group, ATTR_NROWS)
+    if nrows is None:
+        raise ConformanceError("table group has no NROWS attribute")
+    col_name = (column.name or "").rsplit("/", 1)[-1]
+    if table_columns(table_group).get(col_name) != column:
+        raise SchemaError(f"{column.name!r} is not a column of this table")
+    builder = index_builder(table_group, kind)
+    if builder is None:
+        raise SchemaError(
+            f"cannot build {kind!r} over column {col_name!r}: "
+            f"{_no_builder_reason(table_group, kind)}"
+        )
+    is_list = isinstance(column, h5py.Group)
+    if is_list and kind not in layers.list_column_kinds(table_group):
+        why = (
+            "none of the kinds H5Col defines describes a list column"
+            if kind in SEARCH_INDEX_KINDS
+            else "the specification that defines it does not declare it for "
+            "list columns"
+        )
+        raise SchemaError(f"cannot build {kind} over list column {col_name!r}: {why}")
+    if params and kind in SEARCH_INDEX_KINDS:
+        raise SchemaError(f"{kind} takes no params")
+    if name is None:
+        name = f"{col_name}__{kind.lower()}"
+    site = IndexSite(
+        table_group=table_group,
+        column=column,
+        kind=kind,
+        nrows=nrows,
+        name=name,
+        params=params,
+        mode=_BUILD,
+    )
+    if not builder.accepts(site):
+        what = "list column" if is_list else "column"
+        dtype = "" if is_list else f" with dtype {column.dtype!r}"
+        raise SchemaError(f"cannot build {kind} over {what} {column.name!r}{dtype}")
+    validate_index_dataset_name(name, layers.reserved_names(table_group))
+    existing = table_group.get(GROUP_SEARCH_INDEXES)
+    if isinstance(existing, h5py.Group) and name in existing:
+        raise SchemaError(f"SEARCH_INDEXES already contains a dataset {name!r}")
+
+    # Everything up to the linking below writes only to datasets that have no
+    # name yet, so a failure leaves the file as it was.
+    content = builder.compute(site)
+    builder.create(site, content)
+    index_ds = site.index
+    if index_ds is None:
+        raise SchemaError(
+            f"{type(builder).__name__}.create did not create the index dataset"
+        )
+    pointed_at: list[Any] = []
+    for ref in _counted_references(index_ds, kind):
+        if references.is_null_ref(ref):
+            continue
+        try:
+            pointed_at.append(index_ds.file[ref])
+        except (KeyError, ValueError):
+            continue
+    for acc_name, acc in site._accompanying.items():
+        if ATTR_KIND in acc.attrs:
+            raise SchemaError(
+                f"accompanying dataset {acc_name!r} carries KIND; only a "
+                "search-index dataset may"
+            )
+        if not any(acc == target for target in pointed_at):
+            raise SchemaError(
+                f"accompanying dataset {acc_name!r} is not pointed at by the "
+                "index; link it with IndexSite.link"
+            )
+    _refuse_catalog_attributes(kind, index_ds, *site._accompanying.values())
+    write_ascii_token_attr(index_ds, ATTR_KIND, kind)
+    if description is not None:
+        write_utf8_attr(index_ds, ATTR_DESCRIPTION, description)
+    # GENERATION comes first when the table did not previously carry it, so
+    # the tokens have something to be compared against.
+    generation = ensure_generation(table_group)
+    _write_tokens(index_ds, generation, nrows)
+
+    si_group = table_group.require_group(GROUP_SEARCH_INDEXES)
+    for taken in (name, *site._accompanying):
+        if taken in si_group:
+            raise SchemaError(f"SEARCH_INDEXES already contains a dataset {taken!r}")
+    linked: list[str] = []
+    try:
+        # The index first: until it is linked, an accompanying dataset in
+        # SEARCH_INDEXES would be one no index vouches for (rule 3).
+        si_group[name] = index_ds
+        linked.append(name)
+        for acc_name, acc in site._accompanying.items():
+            si_group[acc_name] = acc
+            linked.append(acc_name)
+        references.append_ref_to_array_attr(column, ATTR_SEARCH_INDEX_LIST, index_ds)
+    except BaseException:
+        for leftover in reversed(linked):
+            try:
+                if leftover in si_group:
+                    del si_group[leftover]
+            except Exception:  # noqa: S110 - the original error matters more
+                pass
+        raise
+    table_group.file.flush()
+    return index_ds
+
+
+def mark_index_current(table_group: Any, index_ds: Any) -> None:
+    """Give *index_ds* the tokens of the table's current state, making it valid.
+
+    For an index put together without a builder. This is the last write of
+    building or rebuilding an index over the table as it stands: call it only
+    once the content is complete and correct. Writing the tokens before the
+    content would let a half-written index pass the validity check. Never
+    call it in the middle of an append or a truncation, whose indexes have
+    to describe the state about to be committed rather than the current one.
+
+    ``GENERATION`` is created first when the table does not carry it yet.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group.
+    index_ds:
+        The search-index dataset, which carries ``KIND``.
+
+    Raises
+    ------
+    ConformanceError
+        If the table group has no ``NROWS`` attribute.
+    SchemaError
+        If *index_ds* is not a dataset carrying ``KIND`` in this table's
+        ``SEARCH_INDEXES``. Tokens written onto another table's index would be
+        compared with that table's state, which they say nothing about.
+    """
+    nrows = read_uint64_attr(table_group, ATTR_NROWS)
+    if nrows is None:
+        raise ConformanceError("table group has no NROWS attribute")
+    _require_table_index(table_group, index_ds)
+    _write_tokens(index_ds, ensure_generation(table_group), nrows)
+
+
+def _in_search_indexes(table_group: Any, obj: Any) -> bool:
+    """Whether *obj* is a dataset carrying KIND in this table's SEARCH_INDEXES."""
+    si_group = table_group.get(GROUP_SEARCH_INDEXES)
+    return (
+        isinstance(si_group, h5py.Group)
+        and isinstance(obj, h5py.Dataset)
+        and obj.name is not None
+        and obj.name.startswith(f"{si_group.name}/")
+        and ATTR_KIND in obj.attrs
+    )
+
+
+def _require_table_index(table_group: Any, index_ds: Any) -> None:
+    if not _in_search_indexes(table_group, index_ds):
+        raise SchemaError(
+            f"{getattr(index_ds, 'name', index_ds)!r} is not a dataset carrying "
+            "KIND in this table's SEARCH_INDEXES"
+        )
+
+
+def link_index(table_group: Any, column: Any, index_ds: Any) -> None:
+    """Add *index_ds* to the ``SEARCH_INDEX_LIST`` of *column*.
+
+    For an index put together without a builder; :func:`create_index` links
+    the indexes it builds itself. The column-side reference is the only link
+    the convention defines between a column and its indexes, so this is the
+    step that makes the index the column's. Linking an index the column
+    already references changes nothing.
+
+    .. versionadded:: 0.6.0
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group.
+    column:
+        A column dataset of the table, or one of its top-level list column
+        groups.
+    index_ds:
+        A dataset carrying ``KIND`` in the table's ``SEARCH_INDEXES`` group.
+
+    Raises
+    ------
+    SchemaError
+        If *index_ds* is not such a dataset, *column* is not a column of the
+        table, the index's kind is not declared for list columns and *column*
+        is one, or another column already references the index: one index
+        covers exactly one column.
+    """
+    _require_table_index(table_group, index_ds)
+    col_name = (column.name or "").rsplit("/", 1)[-1]
+    if table_columns(table_group).get(col_name) != column:
+        raise SchemaError(f"{column.name!r} is not a column of this table")
     kind = index_kind(index_ds)
-    if kind not in SUPPORTED_KINDS or not supported_index_dtype(column_ds.dtype):
+    if isinstance(column, h5py.Group) and kind not in layers.list_column_kinds(
+        table_group
+    ):
+        raise SchemaError(
+            f"a {kind} index cannot describe list column {col_name!r}; its kind "
+            "is not declared for list columns"
+        )
+    owners = _claimants(table_group).get(index_ds.name, [])
+    if any(owner == column for owner in owners):
+        return
+    if owners:
+        other = owners[0].name.rsplit("/", 1)[-1]
+        raise SchemaError(
+            f"search index {index_ds.name!r} already covers column {other!r}; an "
+            "index covers exactly one column"
+        )
+    references.append_ref_to_array_attr(column, ATTR_SEARCH_INDEX_LIST, index_ds)
+
+
+def create_chunk_minmax(
+    table_group: Any,
+    column_ds: Any,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+) -> Any:
+    """Build a ``CHUNK_MINMAX`` index over *column_ds* and link it.
+
+    The same as :func:`create_index` with ``kind="CHUNK_MINMAX"``.
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group. The index is created under its
+        ``SEARCH_INDEXES`` group, which is created when absent.
+    column_ds:
+        The column dataset to index.
+    name:
+        Name for the index dataset. None derives one from the column name and
+        the kind; the name carries no meaning, the linkage is the object
+        reference in the column's ``SEARCH_INDEX_LIST``.
+    description:
+        Free text stored on the index as its ``description`` attribute.
+
+    Raises
+    ------
+    ConformanceError
+        If the table group has no ``NROWS`` attribute.
+    SchemaError
+        If the column's datatype is unsupported, or ``SEARCH_INDEXES`` already
+        holds a dataset of the chosen name.
+    ReservedNameError
+        If *name* is a H5Col reserved name, or one reserved by a layered
+        specification the table group says it follows.
+    """
+    return create_index(
+        table_group, column_ds, KIND_CHUNK_MINMAX, name=name, description=description
+    )
+
+
+def create_sorted_rows(
+    table_group: Any,
+    column_ds: Any,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+) -> Any:
+    """Build a ``SORTED_ROWS`` index over *column_ds* and link it.
+
+    The same as :func:`create_index` with ``kind="SORTED_ROWS"``.
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group. The index is created under its
+        ``SEARCH_INDEXES`` group, which is created when absent.
+    column_ds:
+        The column dataset to index.
+    name:
+        Name for the index dataset. None derives one from the column name and
+        the kind; the name carries no meaning, the linkage is the object
+        reference in the column's ``SEARCH_INDEX_LIST``.
+    description:
+        Free text stored on the index as its ``description`` attribute.
+
+    Raises
+    ------
+    ConformanceError
+        If the table group has no ``NROWS`` attribute.
+    SchemaError
+        If the column's datatype is unsupported, or ``SEARCH_INDEXES`` already
+        holds a dataset of the chosen name.
+    ReservedNameError
+        If *name* is a H5Col reserved name, or one reserved by a layered
+        specification the table group says it follows.
+    """
+    return create_index(
+        table_group, column_ds, KIND_SORTED_ROWS, name=name, description=description
+    )
+
+
+def create_bitmap(
+    table_group: Any,
+    column_ds: Any,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+) -> Any:
+    """Build a ``BITMAP`` index over *column_ds*, with its values dataset.
+
+    The same as :func:`create_index` with ``kind="BITMAP"``. The accompanying
+    values dataset is created as ``<name>_values`` next to the bitmap (its
+    name carries no meaning; the linkage is the bitmap's scalar ``VALUES``
+    object reference). The enumeration is the distinct non-missing values in
+    H5Col order, so ``ordered`` is true; ``exhaustive`` is true unless the
+    column holds non-missing NaN elements, which IEEE 754 equality makes
+    impossible to enumerate.
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group. The index is created under its
+        ``SEARCH_INDEXES`` group, which is created when absent.
+    column_ds:
+        The column dataset to index.
+    name:
+        Name for the index dataset. None derives one from the column name and
+        the kind; the name carries no meaning, the linkage is the object
+        reference in the column's ``SEARCH_INDEX_LIST``.
+    description:
+        Free text stored on the index as its ``description`` attribute.
+
+    Raises
+    ------
+    ConformanceError
+        If the table group has no ``NROWS`` attribute.
+    SchemaError
+        If the column's datatype is unsupported, or ``SEARCH_INDEXES`` already
+        holds the bitmap name or its ``<name>_values`` name.
+    ReservedNameError
+        If *name* (or ``<name>_values``) is a H5Col reserved name, or one
+        reserved by a layered specification the table group says it follows.
+    """
+    return create_index(
+        table_group, column_ds, KIND_BITMAP, name=name, description=description
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Keeping indexes up to date
+# --------------------------------------------------------------------------- #
+def _indexes_of(table_group: Any, column: Any) -> list[Any]:
+    """The column's indexes that maintenance may touch, each once.
+
+    Only datasets carrying ``KIND`` in this table's ``SEARCH_INDEXES``, which
+    rule 4 requires of every index a column references. A reference to
+    anything else is a violation ``validate`` reports, and maintenance leaves
+    it alone: the check for leftover tokens looks in ``SEARCH_INDEXES`` only,
+    so an index elsewhere given tokens here would escape it.
+
+    A malformed ``SEARCH_INDEX_LIST`` gives no indexes rather than an error,
+    so one column's bad attribute does not stop the others' indexes from
+    being maintained; ``validate`` reports it.
+    """
+    if ATTR_SEARCH_INDEX_LIST not in column.attrs:
+        return []
+    try:
+        found = column_index_datasets(table_group, column)
+    except ConformanceError:
+        return []
+    unique: dict[str, Any] = {}
+    for index_ds in found:
+        if _in_search_indexes(table_group, index_ds):
+            unique.setdefault(index_ds.name, index_ds)
+    return list(unique.values())
+
+
+def _claimants(table_group: Any) -> dict[str, list[Any]]:
+    """Every index some column references, with the columns that reference it.
+
+    An index two columns claim violates "a single search-index dataset MUST
+    NOT cover multiple columns". There is no right column to rebuild it
+    against, so maintenance leaves such an index alone (and ``validate``
+    reports it).
+    """
+    found: dict[str, list[Any]] = {}
+    for col in table_columns(table_group).values():
+        # _indexes_of lists each index once, so a column that references an
+        # index twice still counts as one claimant.
+        for index_ds in _indexes_of(table_group, col):
+            found.setdefault(index_ds.name, []).append(col)
+    return found
+
+
+def _sharing_indexes(table_group: Any) -> set[str]:
+    """Indexes that point at an accompanying dataset another index points at too.
+
+    Rebuilding one of them would rewrite data the other one still relies on,
+    and leave the other passing the validity check over content that no
+    longer describes its column. So maintenance leaves them both alone.
+    """
+    users: dict[str, set[str]] = {}
+    for index_ds in search_index_datasets(table_group).values():
+        for target in accompanying_datasets(table_group, index_ds):
+            users.setdefault(target.name, set()).add(index_ds.name)
+    return {name for names in users.values() if len(names) > 1 for name in names}
+
+
+def _read_tokens(index_ds: Any) -> tuple[int | None, int | None]:
+    return (
+        _scalar_uint64(index_ds.attrs, ATTR_SOURCE_GENERATION),
+        _scalar_uint64(index_ds.attrs, ATTR_SOURCE_NROWS),
+    )
+
+
+def _kill_tokens(table_group: Any, index_ds: Any) -> None:
+    """Give *index_ds* tokens that fail the validity check now and forever.
+
+    ``SOURCE_GENERATION`` is the table's current ``GENERATION``, which every
+    later mutation leaves behind, and ``SOURCE_NROWS`` differs from the
+    current ``NROWS``, so the pair matches no state the table is in or will
+    ever be in.
+    """
+    gen = _scalar_uint64(table_group.attrs, ATTR_GENERATION) or 0
+    nrows = _scalar_uint64(table_group.attrs, ATTR_NROWS) or 0
+    _write_tokens(index_ds, gen, (nrows + 1) % (1 << 64))
+
+
+def _maintenance_site(
+    table_group: Any,
+    index_ds: Any,
+    column: Any,
+    nrows: int,
+    claims: Mapping[str, list[Any]],
+    sharing: set[str],
+) -> tuple[IndexBuilder, IndexSite] | None:
+    """The builder and site to maintain *index_ds* with, or None to leave it be."""
+    if len(claims.get(index_ds.name, ())) != 1 or index_ds.name in sharing:
+        return None
+    kind = index_kind(index_ds)
+    builder = index_builder(table_group, kind)
+    if builder is None or kind is None:
+        return None
+    if isinstance(column, h5py.Group) and kind not in layers.list_column_kinds(
+        table_group
+    ):
+        return None
+    site = IndexSite(
+        table_group=table_group,
+        column=column,
+        kind=kind,
+        nrows=nrows,
+        name=index_ds.name.rsplit("/", 1)[-1],
+        index=index_ds,
+        mode=_MAINTAIN,
+    )
+    if not builder.accepts(site):
+        return None
+    return builder, site
+
+
+def _require_tokens(
+    builder: IndexBuilder, site: IndexSite, before: tuple[int | None, int | None]
+) -> None:
+    """Raise if the builder changed the index's validity tokens."""
+    if _read_tokens(site.index) != before:
+        raise SchemaError(
+            f"{type(builder).__name__} changed the validity tokens of "
+            f"{site.name!r}; only h5col may write them"
+        )
+
+
+def _update_checked(builder: IndexBuilder, site: IndexSite, content: Any) -> None:
+    """Run ``builder.update`` and make sure it kept to its contract.
+
+    It must leave the validity tokens alone, and a builder of a layered kind
+    must not write any other attribute name from H5Col's catalog.
+    """
+    before = _read_tokens(site.index)
+    builder.update(site, content)
+    _require_tokens(builder, site, before)
+    _refuse_catalog_attributes(site.kind, site.index)
+
+
+def _refresh_one(
+    table_group: Any,
+    index_ds: Any,
+    column: Any,
+    nrows: int,
+    generation: int,
+    sharing: set[str],
+) -> bool:
+    """Rebuild one stale index over the committed state: content first, tokens last.
+
+    Returns False, leaving the index entirely untouched, tokens included,
+    when h5col cannot rebuild it: it has no builder for the kind, the builder
+    does not accept the column, the content does not fit the existing
+    datasets, or the index shares an accompanying dataset with another.
+
+    If the builder raises, or touches the tokens itself, the index is given
+    tokens that can never pass before the error propagates. The index was
+    stale to begin with, so nothing usable is lost, and the half-written
+    content cannot be taken for valid.
+
+    Parameters
+    ----------
+    table_group:
+        The table's HDF5 group.
+    index_ds:
+        The index dataset to rebuild.
+    column:
+        The column the index covers, which the content is worked out from.
+    nrows:
+        The table's committed row count, also written as ``SOURCE_NROWS``.
+    generation:
+        The table's current ``GENERATION``, written as ``SOURCE_GENERATION``
+        once the content is in place.
+    sharing:
+        The indexes that share an accompanying dataset with another index,
+        from :func:`_sharing_indexes`.
+    """
+    claims = {index_ds.name: [column]}
+    found = _maintenance_site(table_group, index_ds, column, nrows, claims, sharing)
+    if found is None:
         return False
-    # Compute first (read-only): a failure here must not have already
-    # clobbered the tokens of a still-valid index.
-    content = _compute_index_content(kind, column_ds, nrows)
-    if not _index_content_fits(kind, table_group, index_ds, column_ds, content, nrows):
-        return False
-    _write_index_content(kind, table_group, index_ds, content)
+    builder, site = found
+    before = _read_tokens(index_ds)
+    try:
+        content = builder.compute(site)
+        fits = builder.fits(site, content)
+        _require_tokens(builder, site, before)
+        if not fits:
+            return False
+        _update_checked(builder, site, content)
+    except BaseException:
+        try:
+            _kill_tokens(table_group, index_ds)
+        except Exception:  # noqa: S110 - the original error matters more
+            pass
+        raise
     _write_tokens(index_ds, generation, nrows)
     return True
 
@@ -1364,6 +1796,10 @@ def refresh_index(table_group: Any, index_ds: Any, column_ds: Any) -> None:
     window where torn content sits behind still-passing tokens — the one state
     the token protocol exists to prevent.
 
+    .. versionchanged:: 0.6.0
+       Any kind with a builder is rebuilt, and *column_ds* has to be the column
+       that references the index.
+
     Parameters
     ----------
     table_group:
@@ -1372,28 +1808,49 @@ def refresh_index(table_group: Any, index_ds: Any, column_ds: Any) -> None:
     index_ds:
         The index dataset to rebuild.
     column_ds:
-        The column the index covers, which its content is derived from.
+        The column the index covers, which its content is derived from. It has
+        to be the column that references the index.
 
     Raises
     ------
     ConformanceError
-        If the table group has no ``NROWS`` attribute.
+        If the table group has no ``NROWS`` attribute, or more than one column
+        references the index.
+    SchemaError
+        If *column_ds* does not reference the index, the index shares an
+        accompanying dataset with another index (rebuilding one would rewrite
+        data the other relies on), or h5col cannot rebuild it (no builder for
+        its kind, a column the builder does not accept, or content that does
+        not fit the existing datasets).
     """
     nrows = read_uint64_attr(table_group, ATTR_NROWS)
     if nrows is None:
         raise ConformanceError("table group has no NROWS attribute")
+    owner = find_index_column(table_group, index_ds)
+    if owner is None or owner != column_ds:
+        raise SchemaError(
+            f"{column_ds.name!r} does not reference search index {index_ds.name!r} "
+            "in its SEARCH_INDEX_LIST"
+        )
     generation = ensure_generation(table_group)
     if index_is_valid(index_ds, table_group):
         return
-    if not _refresh_one(table_group, index_ds, column_ds, nrows, generation):
+    sharing = _sharing_indexes(table_group)
+    if index_ds.name in sharing:
         raise SchemaError(
-            f"cannot rebuild search index {index_ds.name!r} (unsupported kind "
-            "or element dtype, or the recomputed content does not fit)"
+            f"search index {index_ds.name!r} shares an accompanying dataset with "
+            "another index; rebuilding it would rewrite data the other relies on"
+        )
+    if not _refresh_one(table_group, index_ds, column_ds, nrows, generation, sharing):
+        raise SchemaError(
+            f"cannot rebuild search index {index_ds.name!r} (no builder for its "
+            "kind, a column the builder does not accept, or recomputed content "
+            "that does not fit)"
         )
 
 
 def append_refresh_indexes(table_group: Any, g_old: int, n_new: int) -> bool:
-    """Mutation-protocol step 4: maintain every supported index for the new state.
+    """Mutation-protocol step 4: bring every index h5col can rebuild up to date.
 
     Used by any ``NROWS``-gated mutation — append and truncation share the
     same steps 4-6, with *n_new* the post-mutation row count. For each
@@ -1403,11 +1860,18 @@ def append_refresh_indexes(table_group: Any, g_old: int, n_new: int) -> bool:
     own rebuild, because the new generation does not yet exist on the table
     group. The caller commits ``GENERATION`` and ``NROWS`` afterwards.
 
-    Indexes this producer cannot rebuild are left untouched, with their tokens
-    intact — including any index claimed by more than one column, where there
-    is no correct column to rebuild against (the spec forbids the state, and
-    ``validate`` reports it). Returns True when any index was rewritten, so
-    the caller knows to flush.
+    Every kind with a builder is maintained, over a column dataset or, for a
+    kind declared for list columns, a list column. Indexes h5col cannot
+    rebuild are left untouched, with their tokens intact: those of a kind
+    without a builder, those whose content no longer fits, those two columns
+    claim, and those that share an accompanying dataset with another index.
+
+    If rebuilding any index raises, every index already given future tokens is
+    given tokens that can never pass instead, and the error propagates. The
+    caller has committed nothing yet, so the table is left as it was, with
+    those indexes detectably stale and every other index as valid as before.
+
+    Returns True when any index was rewritten, so the caller knows to flush.
 
     Parameters
     ----------
@@ -1420,51 +1884,56 @@ def append_refresh_indexes(table_group: Any, g_old: int, n_new: int) -> bool:
     n_new:
         The post-mutation row count the caller is about to commit.
     """
-    columns = [
-        col_ds
-        for col_ds in column_datasets(table_group).values()
-        if ATTR_SEARCH_INDEX_LIST in col_ds.attrs
-    ]
-    # Count claims across every column of the table, not only the ones this
-    # function can rebuild: a list column may claim an index too, and an index
-    # two columns claim has no column to be rebuilt against whichever shapes
-    # those columns are.
-    claims: dict[str, int] = {}
-    for col in table_columns(table_group).values():
-        if ATTR_SEARCH_INDEX_LIST not in col.attrs:
-            continue
-        for index_ds in column_index_datasets(table_group, col):
-            claims[index_ds.name] = claims.get(index_ds.name, 0) + 1
-
-    touched = False
-    for col_ds in columns:
-        for index_ds in column_index_datasets(table_group, col_ds):
-            if claims.get(index_ds.name, 0) != 1:
-                continue
-            kind = index_kind(index_ds)
-            if kind not in SUPPORTED_KINDS or not supported_index_dtype(col_ds.dtype):
-                continue
-            # Compute first (read-only): a failure here must not have already
-            # clobbered the tokens of a still-valid index.
-            content = _compute_index_content(kind, col_ds, n_new)
-            if not _index_content_fits(
-                kind, table_group, index_ds, col_ds, content, n_new
-            ):
-                continue
-            _write_tokens(index_ds, g_old + 1, n_new)
-            _write_index_content(kind, table_group, index_ds, content)
-            touched = True
-    return touched
+    claims = _claimants(table_group)
+    sharing = _sharing_indexes(table_group)
+    touched: list[Any] = []
+    try:
+        for col in table_columns(table_group).values():
+            for index_ds in _indexes_of(table_group, col):
+                found = _maintenance_site(
+                    table_group, index_ds, col, n_new, claims, sharing
+                )
+                if found is None:
+                    continue
+                builder, site = found
+                # Compute first (read-only): a failure here must not have
+                # clobbered the tokens of an index that is still valid.
+                before = _read_tokens(index_ds)
+                content = builder.compute(site)
+                fits = builder.fits(site, content)
+                if _read_tokens(index_ds) != before:
+                    touched.append(index_ds)
+                    _require_tokens(builder, site, before)
+                if not fits:
+                    continue
+                _write_tokens(index_ds, g_old + 1, n_new)
+                touched.append(index_ds)
+                _update_checked(builder, site, content)
+    except BaseException:
+        for index_ds in touched:
+            try:
+                _kill_tokens(table_group, index_ds)
+            except Exception:  # noqa: S110 - the original error matters more
+                pass
+        raise
+    return bool(touched)
 
 
 def refresh_all_indexes(table_group: Any) -> int:
-    """Rebuild every supported *stale* index against the committed state.
+    """Rebuild every *stale* index h5col can rebuild, against the committed state.
 
-    Returns the number of indexes refreshed. Indexes this producer cannot
-    rebuild are left untouched — and stay detectably stale if they already
-    were. Currently valid indexes are also left untouched: they already
-    describe the committed state, and rewriting them in place would open a
-    crash window with torn content behind passing tokens.
+    Returns the number of indexes refreshed. Indexes h5col cannot rebuild are
+    left untouched, and stay detectably stale if they already were: those of
+    a kind without a builder, those no column or more than one column claims,
+    those that share an accompanying dataset with another index, and those
+    whose content no longer fits. Currently valid indexes are also left
+    untouched: they already describe the committed state, and rewriting them
+    in place would open a crash window with torn content behind passing
+    tokens.
+
+    .. versionchanged:: 0.6.0
+       Any kind with a builder is rebuilt, list columns included, and an index
+       claimed by more than one column is skipped instead of raising.
 
     Parameters
     ----------
@@ -1476,16 +1945,16 @@ def refresh_all_indexes(table_group: Any) -> int:
     if nrows is None:
         raise ConformanceError("table group has no NROWS attribute")
     generation = ensure_generation(table_group)
+    claims = _claimants(table_group)
+    sharing = _sharing_indexes(table_group)
     count = 0
     for index_ds in search_index_datasets(table_group).values():
         if index_is_valid(index_ds, table_group):
             continue
-        col_ds = find_index_column(table_group, index_ds)
-        if col_ds is None or not isinstance(col_ds, h5py.Dataset):
-            # None: an orphan. A group: a list column, whose indexes belong to
-            # a layered specification that h5col cannot rebuild.
+        owners = claims.get(index_ds.name, [])
+        if len(owners) != 1 or index_ds.name in sharing:
             continue
-        if _refresh_one(table_group, index_ds, col_ds, nrows, generation):
+        if _refresh_one(table_group, index_ds, owners[0], nrows, generation, sharing):
             count += 1
     if count:
         table_group.file.flush()
@@ -2034,14 +2503,19 @@ def validate_list_column_indexes(table_group: Any) -> None:
 def validate_search_indexes(
     table_group: Any, nrows: int, *, deep: bool = False
 ) -> None:
-    """Enforce consistency rules 3, 4, 12, and rule 9 for every supported kind.
+    """Enforce consistency rules 3, 4, 12, and 14, and rule 9 where h5col can.
 
-    Rule 9 is applied to every index family this implementation understands
-    (``CHUNK_MINMAX``, ``SORTED_ROWS``, ``BITMAP``); an index of an unsupported
-    kind is skipped. Rule 9 applies only to indexes whose validity check passes;
-    a stale index is exempt (consumers treat it as absent). Structural rule-9
-    checks always run; the semantic check — recomputing the index from its
-    column — is O(index build) and runs only with ``deep=True``.
+    Rule 9 is checked by the builder of each kind h5col has one for in this
+    table: H5Col's own ``CHUNK_MINMAX``, ``SORTED_ROWS`` and ``BITMAP``, and
+    any kind of a layered specification the table follows whose builder
+    checks its indexes. An index of any other kind is skipped. Rule 9 applies
+    only to indexes whose validity check passes; a stale index is exempt
+    (consumers treat it as absent). The structural checks always run; the
+    semantic check, recomputing the index from its column, costs an index
+    build and runs only with ``deep=True``.
+
+    A dataset without ``KIND`` passes rule 3 when some index points at it as
+    :func:`accompanying_datasets` describes.
 
     Parameters
     ----------
@@ -2080,28 +2554,17 @@ def validate_search_indexes(
                 accompanying[name] = obj
 
         # Rule 3: a KIND-less dataset is permitted only as an accompanying
-        # dataset some search index REQUIRES. Of the defined families, only
-        # BITMAP defines one (its VALUES dataset); a CHUNK_MINMAX index
-        # carrying a VALUES reference cannot vouch for anything. Unknown kinds
-        # get the benefit of the doubt — a future HEP may define accompanying
-        # datasets for them, and consumers must not reject what they cannot
-        # interpret.
-        referenced: set[str] = set()
-        for obj in indexes.values():
-            kind = index_kind(obj)
-            if kind in SEARCH_INDEX_KINDS and kind != KIND_BITMAP:
-                continue
-            if ATTR_VALUES in obj.attrs:
-                ref = obj.attrs[ATTR_VALUES]
-                if not isinstance(ref, h5py.h5r.Reference):
-                    # A non-scalar VALUES cannot vouch (and would crash the
-                    # null-reference test); rule 9 reports the malformation.
-                    continue
-                try:
-                    target = references.resolve(table_group, ref)
-                except ObjectReferenceError:
-                    continue
-                referenced.add(target.name)
+        # dataset some search index requires, and an index says so with an
+        # object reference. BITMAP's is its scalar VALUES; the other kinds
+        # H5Col defines have none, so a reference on one of them vouches for
+        # nothing. Any other kind may use any reference attribute: h5col
+        # recognises its accompanying datasets without being told how that
+        # kind names its links.
+        referenced = {
+            target.name
+            for obj in indexes.values()
+            for target in accompanying_datasets(table_group, obj)
+        }
         for name, obj in accompanying.items():
             if obj.name not in referenced:
                 raise ConformanceError(
@@ -2172,58 +2635,44 @@ def validate_search_indexes(
                     "exactly one column"
                 )
 
-    # Rule 9 for the families this implementation understands, on indexes
-    # that pass the validity check. The semantic (deep) half recomputes the
-    # index from its column; a conformant foreign index over a dtype this
-    # builder cannot recompute (e.g. vlen strings) has no oracle, so its
-    # deep check is skipped.
+    # Rule 9, through the builder of each kind h5col has one for in this table,
+    # on indexes that pass the validity check (a stale index is exempt;
+    # consumers treat it as absent). Rule 4 above has already refused an
+    # index claimed by two columns, and rule 14 one of H5Col's kinds over a
+    # list column.
     for name, obj in indexes.items():
-        kind = index_kind(obj)
-        if kind not in SUPPORTED_KINDS:
-            continue
         if not index_is_valid(obj, table_group):
             continue
-        col_ds = find_index_column(table_group, obj)
-        if col_ds is None:
+        kind = index_kind(obj)
+        builder = index_builder(table_group, kind)
+        if builder is None or kind is None:
+            continue
+        col = find_index_column(table_group, obj)
+        if col is None:
             continue  # orphan index: no column claims it, nothing to describe
-        # col_ds is a column dataset here, never a list column group: rule 14
-        # ran earlier and refused every kind in SUPPORTED_KINDS over a list
-        # column, and the skip above drops every other kind.
-        deep_here = deep and supported_index_dtype(col_ds.dtype)
-        if kind == KIND_CHUNK_MINMAX:
-            _validate_minmax_structure(obj, col_ds, nrows, name)
-            if deep_here:
-                n_chunks = data_chunk_count(col_ds, nrows)
-                expected = compute_chunk_minmax(col_ds, nrows)
-                if not _minmax_entries_equal(obj[:n_chunks], expected):
-                    raise ConformanceError(
-                        f"CHUNK_MINMAX {name!r} content does not describe its "
-                        "column (deep check)"
-                    )
-        elif kind == KIND_SORTED_ROWS:
-            _validate_sorted_rows_structure(obj, col_ds, nrows, name)
-            if deep_here:
-                perm, fill_tail, nan_tail = compute_sorted_rows(col_ds, nrows)
-                stored_perm = obj[:nrows].astype(np.uint64)
-                if (
-                    not np.array_equal(stored_perm, perm)
-                    or int(obj.attrs[ATTR_FILL_TAIL_LENGTH]) != fill_tail
-                    or int(obj.attrs[ATTR_NAN_TAIL_LENGTH]) != nan_tail
-                ):
-                    raise ConformanceError(
-                        f"SORTED_ROWS {name!r} content does not describe its "
-                        "column (deep check)"
-                    )
-        else:  # KIND_BITMAP
-            _validate_bitmap_structure(table_group, obj, col_ds, nrows, name)
-            if deep_here:
-                _deep_check_bitmap(table_group, obj, col_ds, nrows, name)
+        site = IndexSite(
+            table_group=table_group,
+            column=col,
+            kind=kind,
+            nrows=nrows,
+            name=name,
+            index=obj,
+            mode=_VALIDATE,
+        )
+        # H5Col's own builders check structure even over a datatype they could
+        # not build from. A layered builder is asked only about a column it
+        # accepts: whether its kind may describe any other is its
+        # specification's business, which h5col cannot judge.
+        if kind not in _H5COL_BUILDERS and not builder.accepts(site):
+            continue
+        builder.validate(site, deep=deep)
 
 
 __all__ = [
     "INDEX_CHUNK_BYTES",
     "MINMAX_FIELDS",
     "SUPPORTED_KINDS",
+    "accompanying_datasets",
     "append_refresh_indexes",
     "bitmap_bytes",
     "bitmap_values_dataset",
@@ -2234,13 +2683,17 @@ __all__ = [
     "compute_sorted_rows",
     "create_bitmap",
     "create_chunk_minmax",
+    "create_index",
     "create_sorted_rows",
     "data_chunk_count",
     "ensure_generation",
     "find_index_column",
+    "index_builder",
     "index_is_valid",
     "index_kind",
+    "link_index",
     "list_column_groups",
+    "mark_index_current",
     "minmax_dtype",
     "mutation_generation",
     "refresh_all_indexes",

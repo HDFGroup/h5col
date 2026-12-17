@@ -730,8 +730,10 @@ def wrap_index(dataset: Any, table: Table, column_ds: Any = None) -> SearchIndex
     Parameters
     ----------
     dataset:
-        A search-index dataset. Its ``KIND`` attribute picks the class; an
-        unrecognized kind yields the base :class:`SearchIndex`.
+        A search-index dataset. Its ``KIND`` attribute picks the class: one of
+        H5Col's own, the ``wrapper`` of the builder registered for a layered
+        specification's kind in a table that follows it, or else the base
+        :class:`SearchIndex`.
     table:
         The table the index belongs to.
     column_ds:
@@ -746,4 +748,7 @@ def wrap_index(dataset: Any, table: Table, column_ds: Any = None) -> SearchIndex
         return SortedRowsIndex(dataset, table, column_ds)
     if kind == KIND_BITMAP:
         return BitmapIndex(dataset, table, column_ds)
+    builder = indexes.index_builder(table.group, kind)
+    if builder is not None and builder.wrapper is not None:
+        return builder.wrapper(dataset, table, column_ds)
     return SearchIndex(dataset, table, column_ds)

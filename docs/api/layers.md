@@ -26,9 +26,11 @@ marker has to be on the table group before they are created.
 Nothing has to be registered. A table carrying a marker h5col knows nothing
 about reads normally, and its layered names and kinds are left alone.
 
-h5col implements this framework, and no particular specification built on it.
-It never writes a marker attribute, and it interprets nothing a layered
-specification defines beyond the scoping above.
+h5col implements this framework, but not any particular specification built on
+it. It never writes a marker attribute, and it interprets nothing a layered
+specification defines beyond the scoping above. Beyond that, it builds,
+maintains and checks indexes of the specification's kinds, through the
+[builders](indexbuilder.md) the specification's implementation registers.
 
 ## Describing one
 

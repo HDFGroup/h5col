@@ -956,11 +956,11 @@ class TestResumedReviewRegressions:
         # The table-wide scan refuses to pick a column rather than guess.
         with pytest.raises(ConformanceError, match="multiple columns"):
             indexes.find_index_column(t.group, si.dataset)
-        # Once the index is stale, refresh must refuse to guess a column too
-        # (a valid index is skipped without needing its column resolved).
+        # Once the index is stale, refresh must not guess a column either. It
+        # leaves the index alone, stale, and validate() goes on reporting it.
         t.append({"ts": [1000], "temp": [1.0], "tag": ["x"], "ok": [True]})
-        with pytest.raises(ConformanceError, match="multiple columns"):
-            t.refresh_indexes()
+        assert t.refresh_indexes() == 0
+        assert not si.is_valid
 
     def test_scalar_list_on_sibling_does_not_break_healthy_index(
         self, h5file: h5py.File

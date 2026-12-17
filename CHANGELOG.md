@@ -87,8 +87,43 @@ to follow [Semantic Versioning](https://semver.org/).
   defines is answered by that specification and gets no such benefit.
 
   `ListColumn.search_indexes` reports what a list column references, `info()`
-  lists it, and `SearchIndex.column` answers with the `ListColumn`. Building
-  one is still refused — every kind h5col builds reads a column dataset.
+  lists it, and `SearchIndex.column` answers with the `ListColumn`. With a
+  builder registered for the kind (see below), `ListColumn.add_search_index()`
+  builds one.
+
+- **Search indexes of any kind, through builders.** Every search index has the
+  same outer form: a dataset in `SEARCH_INDEXES` with a `KIND` attribute and the
+  validity tokens, and, optionally, accompanying datasets, pointed to via a
+  reference from its column. Only the content differs from kind to kind. The new
+  `h5col.indexbuilder` module splits the two. A builder, a subclass of
+  `IndexBuilder`, works out and stores the content of one kind. h5col does
+  everything else, for every kind alike: it checks the names, creates
+  `GENERATION` and `SEARCH_INDEXES`, writes `KIND`, `description` and the tokens
+  in the order the convention requires, links the index from its column, and
+  leaves nothing behind when a build fails, because the datasets stay unnamed
+  until the index is complete.
+
+  H5Col's own `CHUNK_MINMAX`, `SORTED_ROWS` and `BITMAP` are now built this way.
+  A layered specification registers a builder for each of its kinds with
+  `register_index_builder(prefix, builder)`, after `register_hep`. In a table
+  that follows the specification, `Table.add_search_index()` then builds indexes
+  of those kinds, with settings passed as `params`. Appends and truncations made
+  with `maintain_indexes=True` and `refresh_indexes()` keep them up to date,
+  `validate()` asks the builder to check them, and `Table.search_indexes` wraps
+  them in the builder's own `SearchIndex` subclass if defined.
+
+  New in `h5col.indexes`: `create_index()` builds an index of any kind,
+  `index_builder()` finds the builder for a kind in a table,
+  `accompanying_datasets()` lists what an index points at, and
+  `mark_index_current()` and `link_index()` serve an implementation that puts
+  an index together without a builder.
+
+- **An accompanying dataset is recognised through any object reference.** A
+  dataset without `KIND` in `SEARCH_INDEXES` used to pass `validate()` only
+  when an index pointed at it through an attribute named `VALUES`. An index of
+  a kind H5Col does not define may now point at its accompanying datasets
+  through any object-reference attribute, holding one reference or a 1-D
+  array of them.
 
 ### Changed
 
@@ -101,7 +136,42 @@ to follow [Semantic Versioning](https://semver.org/).
   same index — which the convention forbids and `validate()` reports — still
   has that index left alone rather than rebuilt against one of them.
 
+- **`indexes.refresh_index()` needs the column that references the index.**
+  Given any other column, it used to rebuild the index from that column's
+  values and mark the result valid. It now raises `SchemaError`, and
+  `ConformanceError` for an index two columns claim.
+
+- **`refresh_indexes()` skips an index two columns claim** instead of raising.
+  There is no right column to rebuild it against, so it is left stale, as
+  `append(..., maintain_indexes=True)` already did, and `validate()` goes on
+  reporting it.
+
+- **Indexes that share an accompanying dataset are no longer rebuilt.**
+  Rebuilding one of them rewrote data the other still relied on, and left the
+  other passing the validity check over content that no longer described its
+  column. Maintenance and `refresh_indexes()` now leave both alone to go
+  stale, and `indexes.refresh_index()` refuses them with `SchemaError`.
+
+- **Maintenance touches only indexes in `SEARCH_INDEXES`.** A column reference
+  to a dataset elsewhere breaks rule 4, which `validate()` reports. Such a
+  dataset is no longer rebuilt and given new tokens, which the check for
+  leftover tokens, looking in `SEARCH_INDEXES` only, could not have seen.
+
 ### Fixed
+
+- **An interrupted append can no longer bring a stale index back to life.** An
+  append with `maintain_indexes=True` that stops after rewriting an index, but
+  before committing, leaves the index with the tokens of the state it was
+  about to commit. A later append of the same number of rows committed
+  exactly that state, and the index passed the validity check while
+  describing other data, or only half its content. Before every append and
+  truncation, h5col now looks for such leftover tokens and moves `GENERATION`
+  past them first. A spurious increment like this can only disable indexes.
+
+- **A rebuild that raises during an append leaves its indexes detectably
+  stale.** The append stops without committing anything, and every index it
+  had already started on is given tokens that can never pass. Before, those
+  indexes kept the tokens of the state that was never committed.
 
 - **A column's fill value is no longer changed silently on the way into the
   file.** NumPy converts a value to the column's datatype without complaint, so

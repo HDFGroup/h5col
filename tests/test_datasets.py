@@ -344,16 +344,15 @@ def test_a_nan_fill_stays_nan(h5file: h5py.File) -> None:
     assert np.isnan(ds.fillvalue)
 
 
-# -- an index of a layered kind, as the guide describes ----------------------- #
-@pytest.mark.parametrize(
-    ("link", "accepted"), [("VALUES", True), ("EXAMPLE_PARTS", False)]
-)
-def test_an_accompanying_dataset_is_recognised_only_through_values(
-    h5file: h5py.File, link: str, accepted: bool
+# -- an index of a layered kind, put together by hand ------------------------ #
+@pytest.mark.parametrize("pointed_at", [True, False])
+def test_an_accompanying_dataset_is_recognised_through_any_reference(
+    h5file: h5py.File, pointed_at: bool
 ) -> None:
-    # Documented behaviour, pinned so the guide cannot go stale: h5col treats a
-    # KIND-less dataset in SEARCH_INDEXES as accompanying an index only when the
-    # index refers to it through an attribute named VALUES.
+    # A KIND-less dataset in SEARCH_INDEXES accompanies an index of a kind
+    # H5Col does not define when the index points at it through an object
+    # reference, whatever the attribute is called. Without one, it is a
+    # dataset nothing needs, and validate() refuses it.
     t = Table.create(h5file.create_group("t"), [ColumnSpec(name="x", dtype="i4")])
     t.append({"x": [1, 2, 3]})
     indexes.ensure_generation(t.group)
@@ -366,10 +365,12 @@ def test_an_accompanying_dataset_is_recognised_only_through_values(
     write_uint64_attr(idx, "SOURCE_GENERATION", indexes.table_generation(t.group))
     write_uint64_attr(idx, "SOURCE_NROWS", t.nrows)
     parts = create_column_dataset(si, "x__sketch_parts", "f8", initial_len=4)
-    references.write_ref_attr(idx, link, parts)
+    if pointed_at:
+        references.write_ref_attr(idx, "EXAMPLE_PARTS", parts)
     references.append_ref_to_array_attr(t["x"].dataset, "SEARCH_INDEX_LIST", idx)
-    if accepted:
+    if pointed_at:
         t.validate()
     else:
         with pytest.raises(h5col.ConformanceError, match="accompanying"):
             t.validate()
+

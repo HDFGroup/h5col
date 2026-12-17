@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 import h5py
@@ -178,8 +178,6 @@ class ListColumn:
         A list column may carry the attribute only when the table follows a
         specification layered on H5Col that declares search-index kinds for
         list columns; see :func:`h5col.indexes.validate_list_column_indexes`.
-        h5col builds no such index itself — every kind it knows how to build
-        describes a column dataset.
 
         This reports what the file says, as a consumer does: whatever the
         column references, without asking whether the table is entitled to it.
@@ -202,6 +200,50 @@ class ListColumn:
             wrap_index(ds, self._table, self._g)
             for ds in indexes.column_index_datasets(self._table.group, self._g)
         ]
+
+    def add_search_index(
+        self,
+        kind: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> SearchIndex:
+        """Build a search index over this list column (:meth:`Table.add_search_index`).
+
+        None of H5Col's own kinds describes a list column, so *kind* has to be
+        one a specification layered on H5Col declares for list columns, in a
+        table that follows it, with a builder registered for it.
+
+        .. versionadded:: 0.6.0
+
+        Parameters
+        ----------
+        kind:
+            The ``KIND`` of the index.
+        name:
+            Name for the index dataset under ``SEARCH_INDEXES``. None derives
+            one from the column name and the kind.
+        description:
+            Free text stored on the index as its ``description`` attribute.
+        params:
+            Settings handed to the builder.
+
+        Raises
+        ------
+        SchemaError
+            If h5col has no builder for *kind* in this table, the kind is not
+            declared for list columns, or ``SEARCH_INDEXES`` already holds a
+            dataset of a chosen name.
+        ReservedNameError
+            If *name* is a H5Col reserved name, or one reserved by a layered
+            specification the table says it follows.
+        ConformanceError
+            If the table carries no ``NROWS`` attribute.
+        """
+        return self._table.add_search_index(
+            self.name, kind, name=name, description=description, params=params
+        )
 
     def read(self, *, masked: bool = True) -> list[Any]:
         """Read rows ``[0, NROWS)`` as a list of per-row lists (``None`` = null).

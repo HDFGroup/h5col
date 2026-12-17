@@ -293,6 +293,8 @@ def register_hep(hep: LayeredHEP) -> None:
 def unregister_hep(prefix: str) -> LayeredHEP | None:
     """Forget a layered specification, answering what was registered.
 
+    The builders registered for its search-index kinds are forgotten with it.
+
     .. versionadded:: 0.6.0
 
     Parameters
@@ -301,6 +303,9 @@ def unregister_hep(prefix: str) -> LayeredHEP | None:
         The specification's prefix. One that is not registered answers None
         rather than raising.
     """
+    from .indexbuilder import _forget_prefix
+
+    _forget_prefix(prefix)
     return _REGISTERED.pop(prefix, None)
 
 

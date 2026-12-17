@@ -17,6 +17,7 @@ import hdf5plugin as _hdf5plugin  # noqa: F401
 from . import (
     attrs,
     datasets,
+    indexbuilder,
     indexes,
     info,
     layers,
@@ -53,6 +54,7 @@ from .filters import (
     from_name,
     plugin_name,
 )
+from .indexbuilder import IndexBuilder, IndexSite, register_index_builder
 from .info import ColumnInfo, IndexInfo, TableInfo
 from .layers import LayeredHEP, register_hep
 from .listcolumn import ListColumn
@@ -87,6 +89,7 @@ __all__ = [
     # submodules
     "attrs",
     "datasets",
+    "indexbuilder",
     "indexes",
     "info",
     "layers",
@@ -111,6 +114,9 @@ __all__ = [
     # layered specifications
     "LayeredHEP",
     "register_hep",
+    "IndexBuilder",
+    "IndexSite",
+    "register_index_builder",
     # table report
     "TableInfo",
     "ColumnInfo",

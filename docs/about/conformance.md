@@ -40,6 +40,10 @@ cannot recompute, still receive the structural checks only.
   and its search-index kinds scoped to the tables that carry its marker, and
   consistency rule 14 is checked for search indexes over list columns. See
   [layered specifications](../guide/layered-specifications.md).
+- Search-index builders: every kind of index is built, maintained and checked
+  through one mechanism, H5Col's own kinds included. A layered specification's
+  implementation registers a builder for each of its kinds, and `h5col` then
+  builds, maintains and validates those indexes.
 
 ## Not implemented
 
@@ -49,11 +53,13 @@ this package; requesting it raises {class}`~h5col.SchemaError`. Files
 containing one are still safe to use — unknown index kinds are left
 untouched and simply never consulted.
 
-No specification layered on H5Col is implemented here, only the framework
-they declare themselves through. A search index over a list column is
-therefore read, reported and validated but never built, and never rebuilt by
-{meth}`~h5col.Table.refresh_indexes` — whatever implements the specification
-that defined its kind is what maintains it.
+No specification layered on H5Col is implemented here, only the framework they
+declare themselves through. An index of a layered specification's kind is built
+and maintained only once that specification's implementation registers a builder
+for the kind. Without one, it is read, reported and validated, but never built
+and never rebuilt by {meth}`~h5col.Table.refresh_indexes`. Using such an index
+to answer a query is also left to the specification's implementation: the query
+layer consults only H5Col's own kinds.
 
 Two name checks are not performed. A producer name is checked against a
 layered specification's names as the object is written, so a marker added to

@@ -44,9 +44,12 @@ table.build_index("total_amount", "SORTED_ROWS")
 table.build_index("tpep_pickup_datetime", "CHUNK_MINMAX")
 ```
 
-The column must be a column dataset — all three families answer a predicate by
-reading a column's values, and a list column holds lists, so building over one
-raises {class}`~h5col.SchemaError`. See [list columns](#indexes-over-list-columns), below.
+The three families describe a column dataset. Each answers a predicate by
+reading a column's values, and a list column holds lists, so asking for one of
+them over a list column raises {class}`~h5col.SchemaError`. A kind that a
+[specification layered on H5Col](layered-specifications.md) defines is built the
+same way once a builder for it is registered, over list columns too. See [list
+columns](#indexes-over-list-columns), below.
 
 With the kind omitted, the choice is automatic: `BITMAP` for boolean and
 categorical columns, `CHUNK_MINMAX` for any other column this implementation can
@@ -89,20 +92,35 @@ builds:
 table.refresh_indexes()   # returns the number of indexes rebuilt
 ```
 
-An index over a list column is the exception — `h5col` did not build it and
-cannot rebuild it, so neither this nor `maintain_indexes=True` touches one. It
-goes stale on the first append and stays stale until whatever implements its
-kind rebuilds it. See [list columns](#indexes-over-list-columns), below.
+An index of a kind for which `h5col` has no builder for is the exception.
+Examples are H5Col's own `CHUNK_BLOOM`, which this package does not build, a
+kind of a layered specification for which no builder is registered, and one
+whose specification the table does not follow. Neither this call nor
+`maintain_indexes=True` touches such an index. It goes stale on the first append
+and stays stale until whatever implements its kind rebuilds it.
 
 Writers that need indexes to remain valid through every append can pass
 `append(..., maintain_indexes=True)`, trading write speed for always-fresh
-indexes: supported indexes are rewritten inside the append protocol,
-tokens-before-content, so even a crash mid-append cannot leave an index
-believed-valid but wrong.
+indexes: every index `h5col` has a builder for and can rebuild is rewritten
+inside the append protocol, tokens-before-content, so even a crash mid-append
+cannot leave an index believed-valid but wrong. The few it cannot rebuild,
+such as one whose datasets the new content does not fit, are left alone and
+go stale. {func}`~h5col.indexes.refresh_all_indexes` lists them.
+
+An append can also be interrupted after it has rewritten an index but before
+it commits. The index is then left with the tokens of the state the append was
+about to commit, and a later append of the same number of rows would commit
+exactly that state. So before every append and truncation, `h5col` looks for
+such leftover tokens. If it finds any, it moves `GENERATION` past them first,
+and the leftovers can never pass the validity check. If rewriting an index
+raises an exception, the append or truncation stops without committing
+anything, and every index it had already started on is given tokens that can
+never pass.
 
 {meth}`Table.validate(deep=True) <h5col.Table.validate>` goes one step
-further when you want proof: it re-derives every valid index from its column
-and compares.
+further when you want proof: it re-derives every valid index of H5Col's own
+kinds from its column and compares. A layered kind's indexes get the same
+check if their builder provides one.
 
 ## Using indexes directly
 
@@ -142,12 +160,20 @@ list. A list column can still carry a search index, but only of a kind defined
 by a [specification layered on H5Col](layered-specifications.md) that declares
 that kind for list columns.
 
-`h5col` implements no such specification, so it builds none of these. What it
-does is read them: {attr}`ListColumn.search_indexes
+`h5col` implements no such specification, but it does give its implementation
+the means. Once a builder for the kind is registered, an index over a list
+column is built with {meth}`ListColumn.add_search_index
+<h5col.ListColumn.add_search_index>`, kept up to date by appends and
+truncations made with `maintain_indexes=True` and by
+{meth}`~h5col.Table.refresh_indexes`, and checked by
+{meth}`~h5col.Table.validate`, like any other index. The [layered
+specifications](layered-specifications.md#search-indexes) chapter shows how.
+
+With or without a builder, {attr}`ListColumn.search_indexes
 <h5col.ListColumn.search_indexes>` reports what a list column references,
 {meth}`~h5col.Table.info` lists it, and {meth}`~h5col.Table.validate` checks
-that the table is entitled to it. Using one is for whatever implements the
-specification that defined its kind.
+that the table is entitled to it. Using one to answer a question is for
+whatever implements the specification that defined its kind.
 
 ## Choosing, in one paragraph
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 import numpy as np
@@ -530,27 +530,31 @@ class Column:
         *,
         name: str | None = None,
         description: str | None = None,
+        params: Mapping[str, Any] | None = None,
     ) -> SearchIndex:
         """Build a search index over this column (:meth:`Table.add_search_index`).
 
         Parameters
         ----------
         kind:
-            Which index family to build — ``CHUNK_MINMAX``, ``SORTED_ROWS`` or
-            ``BITMAP``. None (the default) picks the family that suits the
-            column's datatype.
+            The ``KIND`` of the index: ``CHUNK_MINMAX``, ``SORTED_ROWS``,
+            ``BITMAP``, or a layered specification's kind of the table that has
+            a builder. None (the default) picks the one of H5Col's kinds that
+            suits the column's datatype.
         name:
             Name for the index dataset under ``SEARCH_INDEXES``. None derives
             one from the column name and the kind.
         description:
-            Free text stored on the index as its ``DESCRIPTION`` attribute.
+            Free text stored on the index as its ``description`` attribute.
+        params:
+            Settings handed to the builder of a layered specification's kind.
 
         Raises
         ------
         SchemaError
             If no index family applies to the column's dtype (``kind=None``),
-            *kind* is unimplemented, or ``SEARCH_INDEXES`` already holds a
-            dataset of the chosen name.
+            h5col has no builder for *kind* in this table, or ``SEARCH_INDEXES``
+            already holds a dataset of a chosen name.
         ReservedNameError
             If *name* is a H5Col reserved name, or one reserved by a layered
             specification the table says it also follows.
@@ -558,7 +562,7 @@ class Column:
             If the table carries no ``NROWS`` attribute.
         """
         return self._table.add_search_index(
-            self.name, kind, name=name, description=description
+            self.name, kind, name=name, description=description, params=params
         )
 
     def build_index(
@@ -567,6 +571,7 @@ class Column:
         *,
         name: str | None = None,
         description: str | None = None,
+        params: Mapping[str, Any] | None = None,
     ) -> SearchIndex:
         """Build a search index over this column (alias of :meth:`add_search_index`).
 
@@ -578,8 +583,12 @@ class Column:
             As for :meth:`add_search_index`.
         description:
             As for :meth:`add_search_index`.
+        params:
+            As for :meth:`add_search_index`.
         """
-        return self.add_search_index(kind, name=name, description=description)
+        return self.add_search_index(
+            kind, name=name, description=description, params=params
+        )
 
     def is_missing(self) -> npt.NDArray[np.bool_]:
         """Boolean mask of missing rows over ``[0, NROWS)``.

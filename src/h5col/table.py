@@ -59,7 +59,6 @@ from .reserved import (
     GROUP_SEARCH_INDEXES,
     KIND_BITMAP,
     KIND_CHUNK_MINMAX,
-    KIND_SORTED_ROWS,
     MEMBER_MASK,
     validate_attribute_names,
     validate_column_name,
@@ -768,12 +767,22 @@ class Table:
         By default, search indexes are **not** maintained: the ``GENERATION``
         increment that publishes the append disables them, detectably, and
         :meth:`refresh_indexes` restores them later — this keeps the hot append
-        path fast. With ``maintain_indexes=True``, every supported index is
-        rewritten inside the append protocol (future-valued tokens before
-        content) and remains valid after the commit; indexes this
-        implementation cannot rebuild — unsupported kinds, element dtypes the
-        builder does not handle, non-growable index datasets — are left
-        entirely untouched, tokens included.
+        path fast. With ``maintain_indexes=True``, every index h5col has a
+        builder for is rewritten inside the append protocol (future-valued
+        tokens before content) and remains valid after the commit. Indexes it
+        cannot rebuild are left entirely untouched, tokens included: kinds
+        without a builder, columns the builder does not accept, and index
+        datasets the new content does not fit. If a builder raises, the append
+        stops before committing anything, and every index it had already
+        started on is given tokens that can never pass.
+
+        Before anything is written, the append looks for tokens an earlier,
+        interrupted mutation left on its indexes, and moves ``GENERATION`` past
+        them, so that this append cannot commit the state they name.
+
+        .. versionchanged:: 0.6.0
+           Maintains every kind with a builder, and guards against the tokens
+           an interrupted mutation leaves behind.
 
         Parameters
         ----------
@@ -782,8 +791,8 @@ class Table:
             :class:`numpy.ma.MaskedArray` is accepted and its masked elements
             mean the same as ``None``.
         maintain_indexes:
-            Rebuild the supported search indexes inside the write protocol so
-            they stay valid after the commit, as described above.
+            Rebuild the search indexes h5col has builders for inside the write
+            protocol, so they stay valid after the commit, as described above.
 
         Raises
         ------
@@ -857,7 +866,9 @@ class Table:
         # Append-protocol step 1: read the pre-append state. The strict
         # (repairing) read keeps a malformed foreign GENERATION from being
         # incremented as-is, which could collide with an index's residue
-        # tokens and spuriously validate it after the step-5 rewrite.
+        # tokens and spuriously validate it after the step-5 rewrite. It also
+        # moves GENERATION past the tokens an interrupted mutation left
+        # behind, which this append would otherwise commit.
         n_old = self.nrows
         n_new = n_old + k
         g_old = indexes.mutation_generation(self._group)
@@ -877,8 +888,9 @@ class Table:
         # publish a larger NROWS that points at unwritten rows (H5Col ordering).
         self._group.file.flush()
 
-        # Step 4: maintain the supported search indexes — future-valued tokens
-        # first, then content, then flush (tokens-before-content rule).
+        # Step 4: maintain the search indexes h5col has builders for —
+        # future-valued tokens first, then content, then flush
+        # (tokens-before-content rule).
         if maintain_indexes:
             if g_old is None and indexes.search_index_datasets(self._group):
                 # A table with indexes must carry GENERATION (rule 12); repair.
@@ -910,8 +922,9 @@ class Table:
         Index handling mirrors :meth:`append` (the spec applies the same
         steps 4-6 with the new row count): by default every search index is
         left detectably stale by the ``GENERATION`` bump; with
-        ``maintain_indexes=True`` the supported indexes are rebuilt inside the
-        protocol and remain valid after the commit.
+        ``maintain_indexes=True`` every index h5col has a builder for is
+        rebuilt inside the protocol and remains valid after the commit. The
+        guard against tokens left by an interrupted mutation applies too.
 
         Truncating to the current row count is a no-op (nothing changes, so
         nothing is published); growing is an error — that is what
@@ -941,8 +954,8 @@ class Table:
             return
         g_old = indexes.mutation_generation(self._group)
 
-        # Step 4: maintain the supported search indexes — future-valued tokens
-        # first, then content, then flush (tokens-before-content rule).
+        # Step 4: maintain the search indexes h5col has builders for —
+        # future-valued tokens first, then content, then flush.
         if maintain_indexes:
             if g_old is None and indexes.search_index_datasets(self._group):
                 # A table with indexes must carry GENERATION (rule 12); repair.
@@ -1078,6 +1091,7 @@ class Table:
         *,
         name: str | None = None,
         description: str | None = None,
+        params: Mapping[str, Any] | None = None,
     ) -> SearchIndex:
         """Build a search index over *column* (alias of :meth:`add_search_index`).
 
@@ -1091,8 +1105,12 @@ class Table:
             As for :meth:`add_search_index`.
         description:
             As for :meth:`add_search_index`.
+        params:
+            As for :meth:`add_search_index`.
         """
-        return self.add_search_index(column, kind, name=name, description=description)
+        return self.add_search_index(
+            column, kind, name=name, description=description, params=params
+        )
 
     # -- search indexes ------------------------------------------------------ #
     @property
@@ -1150,42 +1168,58 @@ class Table:
         *,
         name: str | None = None,
         description: str | None = None,
+        params: Mapping[str, Any] | None = None,
     ) -> SearchIndex:
         """Build a search index over *column* and link it to the column.
 
-        With ``kind=None`` the family is picked automatically: ``BITMAP`` for
-        boolean and categorical columns (low cardinality, exact equality
-        answers), ``CHUNK_MINMAX`` for any other orderable column. Building an
-        index over an unchanged table is not a mutation: ``GENERATION`` is
-        created (``0``) if absent but never incremented. The default dataset
-        name is ``<column>__<kind, lowercased>`` — a readable convention only;
-        the linkage is the object reference in the column's
+        Any kind h5col has a builder for can be built: H5Col's own
+        ``CHUNK_MINMAX``, ``SORTED_ROWS`` and ``BITMAP``, and the kinds of a
+        specification layered on H5Col that the table follows, once a builder
+        is registered for them with
+        :func:`~h5col.register_index_builder`.
+
+        With ``kind=None`` one of H5Col's kinds is picked for a column
+        dataset: ``BITMAP`` for boolean and categorical columns (low
+        cardinality, exact equality answers), ``CHUNK_MINMAX`` for any other
+        orderable column. A list column has no default and needs a kind its
+        specification declares for list columns.
+
+        Building an index over an unchanged table is not a mutation:
+        ``GENERATION`` is created (``0``) if absent but never incremented. The
+        default dataset name is ``<column>__<kind, lowercased>``, a readable
+        convention only; the linkage is the object reference in the column's
         ``SEARCH_INDEX_LIST``.
+
+        .. versionchanged:: 0.6.0
+           Builds any kind with a builder, list columns included, and takes
+           *params*.
 
         Parameters
         ----------
         column:
-            Name of the column to index. It must be a column dataset. A
-            list column may carry a search index of a kind defined by a
-            specification layered on H5Col, but h5col builds none of those —
-            every kind it knows how to build describes a column dataset.
+            Name of the column to index, a column dataset or a list column.
         kind:
-            ``CHUNK_MINMAX``, ``SORTED_ROWS`` or ``BITMAP``. None (the default)
-            picks the family that suits the column's datatype, as above.
+            The ``KIND`` of the index. None (the default) picks one of H5Col's
+            kinds for a column dataset, as above.
         name:
             Name for the index dataset under ``SEARCH_INDEXES``. None uses the
             ``<column>__<kind>`` default described above.
         description:
-            Free text stored on the index as its ``DESCRIPTION`` attribute.
+            Free text stored on the index as its ``description`` attribute.
+        params:
+            Settings handed to the builder of a layered specification's kind.
+            H5Col's own kinds take none.
 
         Raises
         ------
         KeyError
             If *column* is not a column of the table.
         SchemaError
-            If *column* is a list column, no index family applies to its dtype
-            (``kind=None``), *kind* is unimplemented, or ``SEARCH_INDEXES``
-            already holds a dataset of the chosen name.
+            If no kind is given for a list column, no index family applies to
+            the column's datatype (``kind=None``), h5col has no builder for
+            *kind* in this table, *kind* does not apply to the column,
+            ``SEARCH_INDEXES`` already holds a dataset of a chosen name, or
+            any of the other reasons :func:`h5col.indexes.create_index` gives.
         ReservedNameError
             If *name* is a H5Col reserved name, or one reserved by a layered
             specification the table says it follows.
@@ -1195,47 +1229,34 @@ class Table:
         cols = self._discover_columns()
         if column not in cols:
             raise KeyError(column)
-        ds = cols[column]
-        if not isinstance(ds, h5py.Dataset):
-            raise SchemaError(
-                f"h5col builds no search index over a list column ({column!r}); "
-                "every kind it knows how to build describes a column dataset"
-            )
+        obj = cols[column]
         if kind is None:
-            if not indexes.supported_index_dtype(ds.dtype):
+            if not isinstance(obj, h5py.Dataset):
+                raise SchemaError(
+                    f"{column!r} is a list column; give the kind of index to "
+                    "build, one declared for list columns"
+                )
+            if not indexes.supported_index_dtype(obj.dtype):
                 raise SchemaError(
                     f"no search-index family applies to column {column!r} with "
-                    f"dtype {ds.dtype!r}"
+                    f"dtype {obj.dtype!r}"
                 )
-            if is_bool_dtype(ds.dtype) or ATTR_CATEGORIES in ds.attrs:
+            if is_bool_dtype(obj.dtype) or ATTR_CATEGORIES in obj.attrs:
                 kind = KIND_BITMAP
             else:
                 kind = KIND_CHUNK_MINMAX
-        if kind == KIND_CHUNK_MINMAX:
-            index_ds = indexes.create_chunk_minmax(
-                self._group, ds, name=name, description=description
-            )
-        elif kind == KIND_SORTED_ROWS:
-            index_ds = indexes.create_sorted_rows(
-                self._group, ds, name=name, description=description
-            )
-        elif kind == KIND_BITMAP:
-            index_ds = indexes.create_bitmap(
-                self._group, ds, name=name, description=description
-            )
-        else:
-            raise SchemaError(
-                f"search-index kind {kind!r} is not implemented "
-                "(CHUNK_BLOOM is sub-phase 4c)"
-            )
-        return wrap_index(index_ds, self, ds)
+        index_ds = indexes.create_index(
+            self._group, obj, kind, name=name, description=description, params=params
+        )
+        return wrap_index(index_ds, self, obj)
 
     def refresh_indexes(self) -> int:
-        """Rebuild every supported search index against the current table state.
+        """Rebuild every stale search index h5col has a builder for.
 
         Restores indexes left stale by ``append(maintain_indexes=False)`` or by
-        any other mutation. Returns the number of indexes refreshed; indexes of
-        unsupported kinds are left untouched (and stay detectably stale).
+        any other mutation. Returns the number of indexes refreshed. Indexes
+        h5col cannot rebuild are left untouched and stay detectably stale; see
+        :func:`h5col.indexes.refresh_all_indexes` for which those are.
         """
         return indexes.refresh_all_indexes(self._group)
 
@@ -1284,9 +1305,11 @@ class Table:
         Parameters
         ----------
         deep:
-            When True, additionally re-derive every *valid* search index from
-            its column and compare (consistency rule 9's semantic half), which
-            costs an index build apiece. The default run is structural only.
+            When True, additionally re-derive every *valid* search index of
+            H5Col's own kinds from its column and compare (consistency rule 9's
+            semantic half), which costs an index build apiece. A layered kind's
+            indexes get the same check if their builder provides one. The
+            default run is structural only.
 
         Raises
         ------

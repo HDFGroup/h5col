@@ -5,9 +5,11 @@ Read-side wrappers over the index datasets stored under a table's
 {meth}`Table.build_index <h5col.Table.build_index>`,
 {attr}`Table.search_indexes <h5col.Table.search_indexes>`, and
 {attr}`Column.search_indexes <h5col.Column.search_indexes>` and
-{attr}`ListColumn.search_indexes <h5col.ListColumn.search_indexes>`; the
+{attr}`ListColumn.search_indexes <h5col.ListColumn.search_indexes>`. The
 [search indexes](../guide/indexes.md) chapter explains the three families
-and the validity protocol.
+and the validity protocol. An index of a layered specification's kind
+is wrapped in the class its [builder](indexbuilder.md) names, or in the plain
+{class}`~h5col.SearchIndex`.
 
 ```{eval-rst}
 .. autoclass:: h5col.SearchIndex
