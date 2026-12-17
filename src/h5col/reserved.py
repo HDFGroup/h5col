@@ -157,6 +157,10 @@ def _claimed_by(name: str, layered: Mapping[str, str] | None) -> str | None:
 def validate_column_name(name: str, layered: Mapping[str, str] | None = None) -> str:
     """Validate a producer-chosen column name and return it unchanged.
 
+    .. versionchanged:: 0.6.0
+       Takes *layered*, the names the layered specifications a table group
+       follows reserve there.
+
     Parameters
     ----------
     name:
@@ -202,13 +206,18 @@ def validate_index_dataset_name(
     reserved-names rule 2 forbids reusing any reserved name for a search-index
     dataset.
 
+    .. versionchanged:: 0.6.0
+       Takes *layered*, the names the layered specifications a table group
+       follows reserve there.
+
     Parameters
     ----------
     name:
         The proposed index dataset name.
     layered:
         Names reserved by the layered specifications the table group follows,
-        by claiming prefix (see :func:`_claimed_by`).
+        by claiming prefix, as :func:`h5col.layers.reserved_names` reports
+        them.
 
     Raises
     ------

@@ -125,7 +125,13 @@ def build(
         zones = Table.create(f.create_group("zones"), zones_spec())
         zones.append(_prep_zones(zdf))
 
-    print(f"wrote {out} ({out.stat().st_size / 1e6:.2f} MB), {df.shape[0]} trips")
+    # Shown relative to where we run, so a notebook's saved output does not
+    # carry the absolute path of whoever ran it last.
+    try:
+        shown: Path = out.resolve().relative_to(Path.cwd().resolve())
+    except ValueError:
+        shown = out
+    print(f"wrote {shown} ({out.stat().st_size / 1e6:.2f} MB), {df.shape[0]} trips")
     return out
 
 

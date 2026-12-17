@@ -192,8 +192,12 @@ def test_a_layered_specification_can_create_columns_of_every_kind(
             ],
         )
         t.append(
-            {"x": [1, 2], "flag": [True, False], "label": ["a", "b"],
-             "hits": [[1], [2, 3]]}
+            {
+                "x": [1, 2],
+                "flag": [True, False],
+                "label": ["a", "b"],
+                "hits": [[1], [2, 3]],
+            }
         )
         assert t.column_names == ["x", "flag", "label", "hits"]
         t.validate()
@@ -240,7 +244,9 @@ def test_a_dataset_in_a_group_of_its_own_is_not_a_column(
     t = example_table
     group = t.group.require_group("EXAMPLE_SIDECAR")
     entries = create_column_dataset(
-        group, "entries", "u8",
+        group,
+        "entries",
+        "u8",
         fill_value=0,
         filters=FilterPipeline(["shuffle", from_name("zstd")]),
     )
@@ -358,7 +364,10 @@ def test_an_accompanying_dataset_is_recognised_through_any_reference(
     indexes.ensure_generation(t.group)
     si = t.group.require_group("SEARCH_INDEXES")
     idx = create_column_dataset(
-        si, "x__sketch", "u8", initial_len=1,
+        si,
+        "x__sketch",
+        "u8",
+        initial_len=1,
         default_chunk_bytes=indexes.INDEX_CHUNK_BYTES,
     )
     write_ascii_token_attr(idx, "KIND", "EXAMPLE_SKETCH")
@@ -373,4 +382,3 @@ def test_an_accompanying_dataset_is_recognised_through_any_reference(
     else:
         with pytest.raises(h5col.ConformanceError, match="accompanying"):
             t.validate()
-

@@ -444,6 +444,10 @@ def find_index_column(table_group: Any, index_ds: Any) -> Any | None:
     correct answer, and silently picking one would make pruning against the
     wrong column's data possible — so this raises instead.
 
+    .. versionchanged:: 0.6.0
+       May answer with a list column group, since a list column can now claim
+       a search index.
+
     Parameters
     ----------
     table_group:
@@ -1817,7 +1821,8 @@ def refresh_index(table_group: Any, index_ds: Any, column_ds: Any) -> None:
         If the table group has no ``NROWS`` attribute, or more than one column
         references the index.
     SchemaError
-        If *column_ds* does not reference the index, the index shares an
+        If *index_ds* is not a dataset carrying ``KIND`` in this table's
+        ``SEARCH_INDEXES``, *column_ds* does not reference it, the index shares an
         accompanying dataset with another index (rebuilding one would rewrite
         data the other relies on), or h5col cannot rebuild it (no builder for
         its kind, a column the builder does not accept, or content that does
@@ -1826,6 +1831,7 @@ def refresh_index(table_group: Any, index_ds: Any, column_ds: Any) -> None:
     nrows = read_uint64_attr(table_group, ATTR_NROWS)
     if nrows is None:
         raise ConformanceError("table group has no NROWS attribute")
+    _require_table_index(table_group, index_ds)
     owner = find_index_column(table_group, index_ds)
     if owner is None or owner != column_ds:
         raise SchemaError(
@@ -1872,6 +1878,11 @@ def append_refresh_indexes(table_group: Any, g_old: int, n_new: int) -> bool:
     those indexes detectably stale and every other index as valid as before.
 
     Returns True when any index was rewritten, so the caller knows to flush.
+
+    .. versionchanged:: 0.6.0
+       Maintains every kind with a builder, list columns included, leaves alone
+       indexes that share an accompanying dataset, and leaves every index it
+       had started on detectably stale if a rebuild raises.
 
     Parameters
     ----------
@@ -2048,9 +2059,7 @@ def _require_kind_attr(obj: Any, name: str) -> None:
     if np.asarray(obj.attrs[ATTR_KIND]).shape != ():
         raise ConformanceError(f"search index {name!r} KIND must be a scalar attribute")
     if index_kind(obj) is None:
-        raise ConformanceError(
-            f"search index {name!r} KIND does not decode as text"
-        )
+        raise ConformanceError(f"search index {name!r} KIND does not decode as text")
     tid = obj.attrs.get_id(ATTR_KIND).get_type()
     if (
         tid.get_class() != h5t.STRING
@@ -2516,6 +2525,11 @@ def validate_search_indexes(
 
     A dataset without ``KIND`` passes rule 3 when some index points at it as
     :func:`accompanying_datasets` describes.
+
+    .. versionchanged:: 0.6.0
+       Checks the rule for search indexes over list columns, has the builder of
+       a layered kind check that kind's indexes, and accepts an accompanying
+       dataset an index points at through any object-reference attribute.
 
     Parameters
     ----------

@@ -88,7 +88,7 @@ consistent dependency set):
 |---|---|---|
 | `default`  | runtime deps + `h5col` (editable) | using the library |
 | `dev`      | `pytest`, `ruff`, `mypy` | running tests, linting, type-checking |
-| `examples` | JupyterLab, `nbconvert`, `pandas` | the example notebooks |
+| `examples` | JupyterLab, `nbconvert`, `pandas`, `pyarrow` | the example notebooks |
 | `docs`     | Sphinx, `myst-nb`, theme | building the documentation site |
 
 Select one with `pixi run -e <env> ...`.
@@ -108,7 +108,7 @@ pixi run -e dev format-check  # ruff format --check src tests  (as CI runs it)
 ## Running the examples
 
 The [`examples/`](examples/) directory holds runnable notebooks
-(`01_quickstart` … `06_nyc_taxi`); see [`examples/README.md`](examples/README.md)
+(`01_quickstart` … `08_reading_rows`); see [`examples/README.md`](examples/README.md)
 for a guide. Open them in JupyterLab:
 
 ```bash

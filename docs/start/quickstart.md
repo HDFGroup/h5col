@@ -242,7 +242,7 @@ f.close()
 
 {meth}`~h5col.Table.validate` checks the convention's consistency rules and
 raises on the first violation; with `deep=True` it also re-derives every valid
-search index and compares contents.
+search index of H5Col's own kinds and compares contents.
 
 ## Where to go next
 

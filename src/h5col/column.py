@@ -206,8 +206,9 @@ class Column:
 
         None is returned for boolean columns and for any column not in the
         ``H5D_FILL_VALUE_USER_DEFINED`` state (e.g. a full-domain column that
-        declares no missing-row semantics). h5py's library-default fill value is
-        not a H5Col sentinel and must not be surfaced as one.
+        declares no missing-row semantics). h5py still reports a value in that
+        case, HDF5's library default, but it does not mark missing rows, so it
+        is not returned here.
         """
         if self.is_boolean or not self._has_user_fill():
             return None
@@ -534,6 +535,9 @@ class Column:
     ) -> SearchIndex:
         """Build a search index over this column (:meth:`Table.add_search_index`).
 
+        .. versionchanged:: 0.6.0
+           Builds any kind with a builder, and takes *params*.
+
         Parameters
         ----------
         kind:
@@ -574,6 +578,9 @@ class Column:
         params: Mapping[str, Any] | None = None,
     ) -> SearchIndex:
         """Build a search index over this column (alias of :meth:`add_search_index`).
+
+        .. versionchanged:: 0.6.0
+           Takes *params*, as :meth:`add_search_index` does.
 
         Parameters
         ----------

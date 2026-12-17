@@ -393,9 +393,7 @@ def test_the_pre_flight_reads_the_group_for_a_plain_column(
         Table._validate_column_spec(
             ColumnSpec(name="EXAMPLE_SCALE", dtype="i4"), t.group
         )
-    Table._validate_column_spec(
-        ColumnSpec(name="EXAMPLE_WEIGHTS", dtype="i4"), t.group
-    )
+    Table._validate_column_spec(ColumnSpec(name="EXAMPLE_WEIGHTS", dtype="i4"), t.group)
 
 
 def test_a_layered_name_cannot_be_a_list_column(
@@ -404,9 +402,7 @@ def test_a_layered_name_cannot_be_a_list_column(
     t = marked_table(h5file, EXAMPLE="1.0")
     with pytest.raises(ReservedNameError, match="EXAMPLE"):
         t.add_column(
-            ListColumnSpec(
-                name="EXAMPLE_SIDECAR", values=LeafValuesSpec(dtype="i4")
-            )
+            ListColumnSpec(name="EXAMPLE_SIDECAR", values=LeafValuesSpec(dtype="i4"))
         )
 
 
@@ -878,3 +874,14 @@ def test_info_reports_a_marker_h5col_knows_nothing_about(h5file: h5py.File) -> N
     # Listing what a table follows without knowing any of them is the point.
     report = marked_table(h5file, OTHER="2.1").info()
     assert report.layered_heps == (("OTHER", "2.1"),)
+
+
+def test_list_spec_check_still_takes_the_spec_alone(
+    h5file: h5py.File, registered: LayeredHEP
+) -> None:
+    # Called as in 0.5.0, it checks H5Col's own names only.
+    spec = ListColumnSpec(name="EXAMPLE_SIDECAR", values=LeafValuesSpec(dtype="f4"))
+    validate_list_column_spec(spec)
+    t = marked_table(h5file, EXAMPLE="1.0")
+    with pytest.raises(ReservedNameError, match="EXAMPLE"):
+        validate_list_column_spec(spec, t.group)

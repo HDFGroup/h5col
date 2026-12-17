@@ -266,3 +266,15 @@ def test_an_index_outside_search_indexes_is_not_maintained(h5file: h5py.File) ->
     assert not indexes.index_is_valid(moved, t.group)
     with pytest.raises(ConformanceError, match="not a search-index dataset"):
         t.validate()
+
+
+def test_refresh_index_refuses_an_index_outside_search_indexes(
+    h5file: h5py.File,
+) -> None:
+    t = make_table(h5file)
+    si = t.add_search_index("x", "CHUNK_MINMAX")
+    h5file.move(si.dataset.name, "/elsewhere")
+    t.append({"x": [1], "y": [1]})
+    with pytest.raises(SchemaError, match="SEARCH_INDEXES"):
+        indexes.refresh_index(t.group, h5file["/elsewhere"], t.group["x"])
+    assert not indexes.index_is_valid(h5file["/elsewhere"], t.group)

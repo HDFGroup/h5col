@@ -92,7 +92,7 @@ builds:
 table.refresh_indexes()   # returns the number of indexes rebuilt
 ```
 
-An index of a kind for which `h5col` has no builder for is the exception.
+An index of a kind for which `h5col` has no builder is the exception.
 Examples are H5Col's own `CHUNK_BLOOM`, which this package does not build, a
 kind of a layered specification for which no builder is registered, and one
 whose specification the table does not follow. Neither this call nor
@@ -105,7 +105,8 @@ indexes: every index `h5col` has a builder for and can rebuild is rewritten
 inside the append protocol, tokens-before-content, so even a crash mid-append
 cannot leave an index believed-valid but wrong. The few it cannot rebuild,
 such as one whose datasets the new content does not fit, are left alone and
-go stale. {func}`~h5col.indexes.refresh_all_indexes` lists them.
+go stale. The documentation of {func}`~h5col.indexes.refresh_all_indexes`
+lists the cases.
 
 An append can also be interrupted after it has rewritten an index but before
 it commits. The index is then left with the tokens of the state the append was

@@ -456,9 +456,7 @@ class TestProducerAttributes:
 
     def test_add_column_keeps_them_too(self, h5file: h5py.File) -> None:
         # The other entry point into column creation.
-        t = Table.create(
-            h5file.create_group("t"), [ColumnSpec(name="x", dtype="i4")]
-        )
+        t = Table.create(h5file.create_group("t"), [ColumnSpec(name="x", dtype="i4")])
         cat = t.add_column(
             ColumnSpec(name="c", dtype="i1", categories=["a"], attributes={"k": 4})
         )

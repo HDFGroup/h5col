@@ -98,8 +98,12 @@ def reject_vlen(dtype: Any) -> None:
 # --------------------------------------------------------------------------- #
 # Spec validation (no file I/O)
 # --------------------------------------------------------------------------- #
-def validate_list_column_spec(spec: ListColumnSpec, group: Any) -> None:
-    """Validate a list column spec without touching the file.
+def validate_list_column_spec(spec: ListColumnSpec, group: Any = None) -> None:
+    """Validate a list column spec without writing anything.
+
+    .. versionchanged:: 0.6.0
+       Takes *group*, to check the name against the layered specifications
+       that group follows.
 
     Parameters
     ----------
@@ -108,9 +112,11 @@ def validate_list_column_spec(spec: ListColumnSpec, group: Any) -> None:
         deeply nested, are validated.
     group:
         The group the column is destined for, read only for the layered
-        specifications it says it follows, which reserve names there.
+        specifications it says it follows, which reserve names there. None
+        checks the name against H5Col's own reserved names only.
     """
-    validate_column_name(spec.name, layers.reserved_column_names(group))
+    layered = None if group is None else layers.reserved_column_names(group)
+    validate_column_name(spec.name, layered)
     _validate_values_spec(spec.values)
 
 

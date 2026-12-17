@@ -140,8 +140,7 @@ def _create_anonymous(
         for c, m in zip(chunk, dims_max, strict=True):
             if m != h5s.UNLIMITED and c > m:
                 raise SchemaError(
-                    f"chunks {chunks!r} are larger than the fixed maxshape "
-                    f"{maxshape!r}"
+                    f"chunks {chunks!r} are larger than the fixed maxshape {maxshape!r}"
                 )
 
     dcpl = h5p.create(h5p.DATASET_CREATE)
@@ -494,8 +493,12 @@ class IndexSite:
         shape = tuple(int(n) for n in shape)
         if len(dataset.shape) != len(shape):
             return False
-        wanted = shape if exact else tuple(
-            max(n, have) for n, have in zip(shape, dataset.shape, strict=True)
+        wanted = (
+            shape
+            if exact
+            else tuple(
+                max(n, have) for n, have in zip(shape, dataset.shape, strict=True)
+            )
         )
         if wanted == dataset.shape:
             return True
@@ -544,8 +547,12 @@ class IndexSite:
                 f"dataset {dataset.name!r} of shape {dataset.shape} cannot hold "
                 f"content of shape {data.shape}"
             )
-        target = data.shape if exact else tuple(
-            max(n, have) for n, have in zip(data.shape, dataset.shape, strict=True)
+        target = (
+            data.shape
+            if exact
+            else tuple(
+                max(n, have) for n, have in zip(data.shape, dataset.shape, strict=True)
+            )
         )
         if target != dataset.shape:
             dataset.resize(target)

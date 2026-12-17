@@ -56,7 +56,7 @@ from h5col import LayeredHEP, register_hep
 EXAMPLE = LayeredHEP(
     prefix="EXAMPLE",
     attribute_names={
-        "EXAMPLE_SCALE", "EXAMPLE_EDGES", "EXAMPLE_BINS", "example_detail"
+        "EXAMPLE_SCALE", "EXAMPLE_DETAIL", "EXAMPLE_EDGES", "example_bins"
     },
     column_names={"EXAMPLE_WEIGHTS"},
     group_names={"EXAMPLE_SIDECAR"},
@@ -143,7 +143,9 @@ H5Col sets out how a layered specification spells things, and
 
 - The prefix and most names are uppercase ASCII with underscores between words.
 - The lowercase `snake_case` form is allowed as well, for the per-index
-  attributes that use it.
+  attributes that use it. {class}`~h5col.LayeredHEP` cannot tell a per-index
+  attribute from any other, so it accepts the lowercase form in every
+  category; keeping it to per-index attributes is up to you.
 - `KIND` values are uppercase.
 - A kind listed for list columns must be one of the specification's own kinds.
 - Nothing may take over a name or kind H5Col itself defines. Those keep their
@@ -270,7 +272,7 @@ with the datatype H5Col specifies rather than whatever h5py defaults are:
 from h5col.attrs import write_utf8_attr
 
 column = table["EXAMPLE_WEIGHTS"]
-write_utf8_attr(column.dataset, "example_detail", "sensor housing B")
+write_utf8_attr(column.dataset, "EXAMPLE_DETAIL", "sensor housing B")
 column.dataset.attrs.create("EXAMPLE_SCALE", 0.1)
 ```
 
@@ -330,7 +332,7 @@ class SummaryBuilder(IndexBuilder):
         if site.index is None:  # building: the setting comes with the request
             bins = site.params.get("bins", 10)
         else:  # maintaining: read it back from the index
-            bins = int(site.index.attrs["EXAMPLE_BINS"])
+            bins = int(site.index.attrs["example_bins"])
         values = site.column[: site.nrows]
         values = values[~np.isnan(values)]  # a missing row, NaN, has no bin
         counts, edges = np.histogram(values, bins=bins)
@@ -340,7 +342,7 @@ class SummaryBuilder(IndexBuilder):
         counts, edges = content
         index = site.create_index(counts.shape, "u8")
         site.write(index, counts)
-        index.attrs["EXAMPLE_BINS"] = np.uint64(len(counts))
+        index.attrs["example_bins"] = np.uint64(len(counts))
         edges_ds = site.create_accompanying(f"{site.name}_edges", edges.shape, "f8")
         site.write(edges_ds, edges)
         site.link("EXAMPLE_EDGES", edges_ds)
@@ -408,7 +410,8 @@ disabled by the validity check like any index nobody maintains.
 
 Settings given as `params` reach `compute` and `create` when the index is
 built, and nowhere else. Anything a later rebuild needs to know has to be
-stored on the index, as `EXAMPLE_BINS` is above.
+stored on the index, as `example_bins` is above. It is spelled in lowercase
+because the convention writes a setting private to one kind of index that way.
 
 A builder is used only in a table that follows your specification, as its
 marker says, and only while your specification is registered. So register the
@@ -437,11 +440,11 @@ holding a single reference or a 1-D array of them, so you can name the link as
 your specification likes. The natural choice is one of its own attribute
 names, like `EXAMPLE_EDGES` above.
 
-The only names you cannot use are those in H5Col's reserved name catalog, such
-as `VALUES`, which is how a `BITMAP` index points at its values, and H5Col's
-descriptive annotations, such as `units`. H5Col's names keep their meaning in
-every table, so h5col refuses them for anything else your builder writes on the
-index and its accompanying datasets too.
+A link attribute may not be a name from H5Col's reserved name catalog, such as
+`VALUES`, which is how a `BITMAP` index points at its values, nor one of H5Col's
+descriptive annotations, such as `units`. For any other attribute your builder
+writes on the index or its accompanying datasets, h5col refuses the catalog
+names, since those keep their meaning in every table.
 {func}`~h5col.indexes.accompanying_datasets` lists what an index points at.
 
 #### Without a builder
@@ -454,7 +457,9 @@ You can also put an index together yourself:
    A table without indexes has no `SEARCH_INDEXES` group yet, so create it
    first with `table.group.require_group("SEARCH_INDEXES")`. Nothing on this
    path checks the dataset's name, so check it yourself with
-   {func}`~h5col.reserved.validate_index_dataset_name`.
+   `reserved.validate_index_dataset_name(name, layers.reserved_names(table.group))`.
+   Given the name alone, {func}`~h5col.reserved.validate_index_dataset_name`
+   checks only H5Col's own reserved names.
 2. Write the content.
 3. Only then call {func}`~h5col.indexes.mark_index_current`, which gives the
    index the tokens of the table's current state. Writing the tokens before the

@@ -44,7 +44,7 @@ from .reserved import (
 
 #: The suffix that marks a table group as following a layered specification.
 #: Everything before it is that specification's prefix.
-MARKER_SUFFIX = "_VERSION"
+_MARKER_SUFFIX = "_VERSION"
 
 # Naming rule 1: uppercase ASCII, underscores only as word separators.
 _UPPERCASE_NAME = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$")
@@ -245,7 +245,7 @@ class LayeredHEP:
 
         .. versionadded:: 0.6.0
         """
-        return f"{self.prefix}{MARKER_SUFFIX}"
+        return f"{self.prefix}{_MARKER_SUFFIX}"
 
     @property
     def names(self) -> frozenset[str]:
@@ -336,9 +336,9 @@ def marker_attributes(group: Any) -> dict[str, str]:
     """
     found: dict[str, str] = {}
     for name in group.attrs:
-        if not isinstance(name, str) or not name.endswith(MARKER_SUFFIX):
+        if not isinstance(name, str) or not name.endswith(_MARKER_SUFFIX):
             continue
-        prefix = name[: -len(MARKER_SUFFIX)]
+        prefix = name[: -len(_MARKER_SUFFIX)]
         if not _UPPERCASE_NAME.match(prefix):
             continue
         if not _is_scalar_string(group.attrs[name]):

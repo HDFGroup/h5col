@@ -321,3 +321,15 @@ def test_full_measures_storage_without_being_asked(h5file: h5py.File) -> None:
     assert "storage" in repr(report)
     readings = {c.name: c for c in report.columns}["readings"]
     assert set(readings.parts or {}) == {"OFFSETS", "VALUES", "MASK"}
+
+
+def test_table_info_keeps_its_0_5_0_positional_fields() -> None:
+    # layered_heps arrived in 0.6.0 as a keyword-only field, so a TableInfo
+    # built positionally the 0.5.0 way still means what it meant.
+    from h5col import TableInfo
+
+    ti = TableInfo("/t", 3, "1.0", "My title", "Some description")
+    assert ti.title == "My title"
+    assert ti.description == "Some description"
+    assert ti.layered_heps == ()
+    assert "My title" in str(ti)

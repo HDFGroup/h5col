@@ -182,7 +182,9 @@ class Table:
             layered specification *group* already says it follows defines for
             something other than a column.
         FillValueError
-            If a column's fill value lies inside its declared valid range.
+            If a column's fill value lies inside its declared valid range,
+            cannot be stored exactly in the column's datatype, or is a string
+            containing a NUL byte.
         """
         if cls.is_table_group(group):
             raise SchemaError(f"{group.name!r} is already a H5Col table group")
@@ -930,6 +932,10 @@ class Table:
         nothing is published); growing is an error — that is what
         :meth:`append` is for.
 
+        .. versionchanged:: 0.6.0
+           Maintains every kind with a builder, and guards against the tokens an
+           interrupted mutation leaves behind.
+
         Parameters
         ----------
         nrows:
@@ -1095,6 +1101,9 @@ class Table:
     ) -> SearchIndex:
         """Build a search index over *column* (alias of :meth:`add_search_index`).
 
+        .. versionchanged:: 0.6.0
+           Takes *params*, as :meth:`add_search_index` does.
+
         Parameters
         ----------
         column:
@@ -1155,7 +1164,12 @@ class Table:
 
     @property
     def search_indexes(self) -> dict[str, SearchIndex]:
-        """Every search-index dataset under ``SEARCH_INDEXES``, wrapped by kind."""
+        """Every search-index dataset under ``SEARCH_INDEXES``, wrapped by kind.
+
+        .. versionchanged:: 0.6.0
+           An index of a layered specification's kind is wrapped in the class
+           its builder names.
+        """
         return {
             name: wrap_index(ds, self)
             for name, ds in indexes.search_index_datasets(self._group).items()
@@ -1257,6 +1271,11 @@ class Table:
         any other mutation. Returns the number of indexes refreshed. Indexes
         h5col cannot rebuild are left untouched and stay detectably stale; see
         :func:`h5col.indexes.refresh_all_indexes` for which those are.
+
+        .. versionchanged:: 0.6.0
+           Rebuilds any kind with a builder, list columns included. An index
+           claimed by more than one column, or sharing an accompanying dataset, is
+           skipped instead of raising.
         """
         return indexes.refresh_all_indexes(self._group)
 
@@ -1301,6 +1320,10 @@ class Table:
 
         A stale index is never an error: the validity check disables it, as the
         spec intends.
+
+        .. versionchanged:: 0.6.0
+           Also checks search indexes over list columns, and asks the builder of a
+           layered kind to check that kind's indexes.
 
         Parameters
         ----------
@@ -1460,6 +1483,10 @@ class Table:
             If a column of that name already exists, the spec is invalid, or the
             column cannot backfill pre-existing rows (a boolean or list column on
             a non-empty table).
+        ReservedNameError
+            As for :meth:`create`.
+        FillValueError
+            As for :meth:`create`.
         """
         cols = self._discover_columns()
         if spec.name in cols:

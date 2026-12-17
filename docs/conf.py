@@ -190,7 +190,13 @@ def _check_pinned_install_version(latest: str) -> None:
     — so it is written out and checked here instead.
     """
     page = _REPO / "docs" / "start" / "installation.md"
-    pinned = set(re.findall(r"@v(\d+\.\d+\.\d+)", page.read_text(encoding="utf-8")))
+    text = page.read_text(encoding="utf-8")
+    pinned = {
+        a or b
+        for a, b in re.findall(
+            r"(?:@|--branch )v(\d+\.\d+\.\d+)|\*\*v(\d+\.\d+\.\d+)\*\*", text
+        )
+    }
     stale = pinned - {latest}
     if stale:
         raise RuntimeError(

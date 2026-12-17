@@ -227,6 +227,10 @@ class SearchIndex:
         scanning ``SEARCH_INDEX_LIST`` attributes. A list column may carry one
         too, so the answer is a :class:`~h5col.Column` or a
         :class:`~h5col.ListColumn`.
+
+        .. versionchanged:: 0.6.0
+           Answers with a :class:`~h5col.ListColumn` when the index belongs to a
+           list column.
         """
         col_ds = self._column_ds
         if col_ds is None:

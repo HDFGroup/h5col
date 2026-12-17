@@ -126,8 +126,10 @@ class TableInfo:
     #: ``(prefix, revision)`` pairs sorted by prefix. Everything the file
     #: claims, including specifications h5col knows nothing about.
     #:
+    #: Keyword-only, so that the fields released in 0.5.0 keep their positions.
+    #:
     #: .. versionadded:: 0.6.0
-    layered_heps: tuple[tuple[str, str], ...] = ()
+    layered_heps: tuple[tuple[str, str], ...] = field(default=(), kw_only=True)
     title: str | None = None
     description: str | None = None
     columns: tuple[ColumnInfo, ...] = ()

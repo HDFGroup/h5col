@@ -1,6 +1,6 @@
 # Low-level modules
 
-Eleven submodules are exported as public, stable entry points below the
+The submodules on this page are public, stable entry points below the
 class-based API. They operate directly on h5py objects — most take a table group
 or a dataset rather than a {class}`~h5col.Table` — and exist for tools that need
 the convention's mechanics without the wrappers: validators, migration scripts,
@@ -8,11 +8,13 @@ readers in constrained environments, and implementations of a [specification
 layered on H5Col](../guide/layered-specifications.md). Most users never need
 them.
 
-Three of the eleven have pages of their own. Two of them do jobs that cannot
-rely on h5py defaults: `h5col.attrs` for [writing H5Col's attribute
+A few more have pages of their own. Two of them do jobs that cannot rely on
+h5py defaults: `h5col.attrs` for [writing H5Col's attribute
 datatypes](attrs.md), and `h5col.datasets` for [creating datasets the way H5Col
-does](datasets.md). The third, `h5col.indexbuilder`, is for [building search
-indexes of any kind](indexbuilder.md).
+does](datasets.md). `h5col.indexbuilder` is for [building search indexes of any
+kind](indexbuilder.md), `h5col.layers` is covered with [layered
+specifications](layers.md), and `h5col.info` and `h5col.storage` with
+[inspecting a table](inspecting.md).
 
 ## h5col.arrow
 

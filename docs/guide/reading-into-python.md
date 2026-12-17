@@ -124,7 +124,7 @@ works the same way on
 {meth}`Column.read <h5col.Column.read>`,
 {meth}`Column.read_rows <h5col.Column.read_rows>`,
 {meth}`Table.read <h5col.Table.read>` and
-{meth}`Selection.read <h5col.query.Selection.read>`.
+{meth}`Selection.read <h5col.Selection.read>`.
 
 ### Two habits worth picking up
 

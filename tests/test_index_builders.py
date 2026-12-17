@@ -472,7 +472,11 @@ def test_site_helpers_refuse_outside_a_build(
 def test_site_dataset_shapes(h5file: h5py.File) -> None:
     t = make_table(h5file, marked=False)
     site = IndexSite(
-        table_group=t.group, column=t.group["a"], kind="K", nrows=6, name="n",
+        table_group=t.group,
+        column=t.group["a"],
+        kind="K",
+        nrows=6,
+        name="n",
         mode="build",
     )
     with pytest.raises(SchemaError, match="explicit chunk shape"):
@@ -750,8 +754,12 @@ def test_a_failure_while_linking_is_rolled_back(
 def test_link_refuses_a_dataset_that_is_not_accompanying(h5file: h5py.File) -> None:
     t = make_table(h5file, marked=False)
     site = IndexSite(
-        table_group=t.group, column=t.group["a"], kind="K", nrows=t.nrows,
-        name="n", mode="build",
+        table_group=t.group,
+        column=t.group["a"],
+        kind="K",
+        nrows=t.nrows,
+        name="n",
+        mode="build",
     )
     site.create_index((2,), "u8")
     with pytest.raises(SchemaError, match="not an accompanying dataset"):
@@ -767,8 +775,13 @@ def test_accompanying_ignores_what_cannot_be_accompanying(
     si = t.add_search_index("b", "EXAMPLE_HIST")
     other = t.add_search_index("a", "SORTED_ROWS")
     site = IndexSite(
-        table_group=t.group, column=t.group["b"], kind="EXAMPLE_HIST",
-        nrows=t.nrows, name=si.name, index=si.dataset, mode="maintain",
+        table_group=t.group,
+        column=t.group["b"],
+        kind="EXAMPLE_HIST",
+        nrows=t.nrows,
+        name=si.name,
+        index=si.dataset,
+        mode="maintain",
     )
     references.write_ref_attr(si.dataset, "EXAMPLE_EDGES", other.dataset)
     assert site.accompanying("EXAMPLE_EDGES") is None  # it carries KIND
@@ -839,7 +852,11 @@ def test_site_write_refuses_long_strings_inside_a_compound(h5file: h5py.File) ->
 def test_site_chunks_respect_a_fixed_maximum_shape(h5file: h5py.File) -> None:
     t = make_table(h5file, marked=False)
     site = IndexSite(
-        table_group=t.group, column=t.group["a"], kind="K", nrows=6, name="n",
+        table_group=t.group,
+        column=t.group["a"],
+        kind="K",
+        nrows=6,
+        name="n",
         mode="build",
     )
     with pytest.raises(SchemaError, match="larger than the fixed maxshape"):

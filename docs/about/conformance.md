@@ -10,10 +10,11 @@ Tables are written with `VERSION = "1.0"`. On open, the major version is
 checked and a table from a newer major raises
 {class}`~h5col.VersionError`; {meth}`~h5col.Table.validate` checks the
 convention's consistency rules on demand, structurally by default. With
-`deep=True` it goes further, re-deriving every valid index of the
-implemented families over the element datatypes its builders handle and
-comparing contents; indexes of other kinds, or over datatypes the builders
-cannot recompute, still receive the structural checks only.
+`deep=True` it goes further, re-deriving every valid index of H5Col's own
+kinds over the element datatypes their builders handle and comparing contents.
+An index of a layered specification's kind gets whatever check its registered
+builder provides. Indexes of any other kind, or over datatypes the builders
+cannot recompute, receive the structural checks only.
 
 ## What is implemented
 
@@ -72,7 +73,8 @@ layered specifications at all. Write the marker before the columns.
 This is the one place the implementation knowingly departs from the convention.
 
 HEP001 requires every reference attribute (`CATEGORIES`,
-`SEARCH_INDEX_LIST`, `INDEX_COLUMNS`, and the bitmap `VALUES` link) to use
+`SEARCH_INDEX_LIST`, `INDEX_COLUMNS`, the bitmap `VALUES` link, and the links
+h5col writes for a layered specification's index through `IndexSite.link`) to use
 the unified `H5T_STD_REF` datatype introduced in HDF5 1.12, and forbids the
 older `H5T_STD_REF_OBJ`. h5py — the foundation this package is built on —
 cannot yet create `H5T_STD_REF` values, so `h5col` writes `H5T_STD_REF_OBJ`

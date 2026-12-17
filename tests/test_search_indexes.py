@@ -851,9 +851,7 @@ class TestReviewRegressions:
         )
         t.append({"r": [[1.0], [2.0, 3.0]]})
         index = hand_built_index(t, "r__minmax", "CHUNK_MINMAX")
-        references.append_ref_to_array_attr(
-            t["r"].group, ATTR_SEARCH_INDEX_LIST, index
-        )
+        references.append_ref_to_array_attr(t["r"].group, ATTR_SEARCH_INDEX_LIST, index)
         with pytest.raises(ConformanceError, match="none of the kinds H5Col"):
             t.validate()
 
@@ -868,9 +866,7 @@ class TestReviewRegressions:
         )
         t.append({"r": [[1.0], [2.0, 3.0]]})
         index = hand_built_index(t, "r__sketch", "EXAMPLE_SKETCH")
-        references.append_ref_to_array_attr(
-            t["r"].group, ATTR_SEARCH_INDEX_LIST, index
-        )
+        references.append_ref_to_array_attr(t["r"].group, ATTR_SEARCH_INDEX_LIST, index)
         with pytest.raises(ConformanceError, match="no specification this table"):
             t.validate()
 
@@ -1187,9 +1183,7 @@ class TestListColumnIndexRobustness:
         t = self._table(h5file)
         index = t.add_search_index("x", "CHUNK_MINMAX").dataset
         del t["x"].dataset.attrs[ATTR_SEARCH_INDEX_LIST]
-        references.append_ref_to_array_attr(
-            t["r"].group, ATTR_SEARCH_INDEX_LIST, index
-        )
+        references.append_ref_to_array_attr(t["r"].group, ATTR_SEARCH_INDEX_LIST, index)
         t.append({"x": [3], "r": [[5.0]]})  # the index is now stale
         assert not t.search_indexes["x__chunk_minmax"].is_valid
         assert t.refresh_indexes() == 0
@@ -1217,11 +1211,7 @@ class TestListColumnIndexEdges:
     def _list_table(self, h5file: h5py.File, values: Any = None) -> Table:
         t = Table.create(
             h5file.create_group("t"),
-            [
-                ListColumnSpec(
-                    name="r", values=values or LeafValuesSpec(dtype="f4")
-                )
-            ],
+            [ListColumnSpec(name="r", values=values or LeafValuesSpec(dtype="f4"))],
         )
         return t
 
@@ -1234,9 +1224,7 @@ class TestListColumnIndexEdges:
         t = self._list_table(h5file)
         t.append({"r": [[1.0], [2.0]]})
         index = hand_built_index(t, "r__bloom", "CHUNK_BLOOM")
-        references.append_ref_to_array_attr(
-            t["r"].group, ATTR_SEARCH_INDEX_LIST, index
-        )
+        references.append_ref_to_array_attr(t["r"].group, ATTR_SEARCH_INDEX_LIST, index)
         with pytest.raises(ConformanceError, match="none of the kinds H5Col"):
             t.validate()
 
@@ -1262,9 +1250,7 @@ class TestListColumnIndexEdges:
         with pytest.raises(ConformanceError, match="encoding"):
             t.validate()
 
-    def test_a_kind_that_does_not_decode_is_malformed(
-        self, h5file: h5py.File
-    ) -> None:
+    def test_a_kind_that_does_not_decode_is_malformed(self, h5file: h5py.File) -> None:
         # KIND is a fixed-length ASCII string. Bytes that are not ASCII do not
         # become a kind just by being stored in one.
         t = self._list_table(h5file)
@@ -1279,13 +1265,9 @@ class TestListColumnIndexEdges:
         space = h5py.h5s.create(h5py.h5s.SCALAR)
         attr = h5py.h5a.create(ds.id, ATTR_KIND.encode(), tid, space)
         attr.write(np.array(b"\xc3\x28", dtype="|S2"))
-        write_uint64_attr(
-            ds, ATTR_SOURCE_GENERATION, indexes.table_generation(t.group)
-        )
+        write_uint64_attr(ds, ATTR_SOURCE_GENERATION, indexes.table_generation(t.group))
         write_uint64_attr(ds, ATTR_SOURCE_NROWS, t.nrows)
-        references.append_ref_to_array_attr(
-            t["r"].group, ATTR_SEARCH_INDEX_LIST, ds
-        )
+        references.append_ref_to_array_attr(t["r"].group, ATTR_SEARCH_INDEX_LIST, ds)
         with pytest.raises(ConformanceError, match="does not decode"):
             t.validate()
 

@@ -1,9 +1,9 @@
 """Fill values and the canonical H5Col missing-value test.
 
-A column marks a missing row with its HDF5 fill value. H5Col recommends a
-per-datatype sentinel chosen to lie outside the column's logical value range, and
-defines a single *canonical missing-value test* that both the fill-equality and
-NaN cases reduce to.
+A column marks a missing row with its HDF5 fill value. For each datatype, H5Col
+recommends a fill value chosen to lie outside the column's logical value range,
+so that it cannot be mistaken for real data. It also defines a single *canonical
+missing-value test* that both the fill-equality and NaN cases reduce to.
 """
 
 from __future__ import annotations

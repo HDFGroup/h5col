@@ -4,7 +4,7 @@ All notable changes to h5col are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims
 to follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-17
 
 ### Added
 
@@ -18,7 +18,9 @@ to follow [Semantic Versioning](https://semver.org/).
   `Table.layered_heps` reports every marker a table carries, including
   specifications h5col knows nothing about. Listing what a table follows
   without knowing any of them in advance is what the marker is for. `info()`
-  shows the same under *also follows*.
+  shows the same under *also follows*, and its `TableInfo` record carries them
+  in the new field `layered_heps`. The field is keyword-only, so the fields
+  `TableInfo` had in 0.5.0 keep their positions.
 
   Describing one with `LayeredHEP` and registering it with `register_hep()` is
   what lets h5col act on the scoping. In a table that follows the specification,
@@ -83,8 +85,9 @@ to follow [Semantic Versioning](https://semver.org/).
   group or dataset nested inside a list column may not carry
   `SEARCH_INDEX_LIST` at all. A kind h5col cannot place is accepted when the
   table carries a marker h5col has not been told about, since that
-  specification may well declare it. A kind a *registered* specification
-  defines is answered by that specification and gets no such benefit.
+  specification may well declare it. A kind defined by a registered
+  specification that the table also follows is answered by that specification
+  alone, and gets no such benefit.
 
   `ListColumn.search_indexes` reports what a list column references, `info()`
   lists it, and `SearchIndex.column` answers with the `ListColumn`. With a
@@ -93,30 +96,43 @@ to follow [Semantic Versioning](https://semver.org/).
 
 - **Search indexes of any kind, through builders.** Every search index has the
   same outer form: a dataset in `SEARCH_INDEXES` with a `KIND` attribute and the
-  validity tokens, and, optionally, accompanying datasets, pointed to via a
-  reference from its column. Only the content differs from kind to kind. The new
-  `h5col.indexbuilder` module splits the two. A builder, a subclass of
-  `IndexBuilder`, works out and stores the content of one kind. h5col does
-  everything else, for every kind alike: it checks the names, creates
-  `GENERATION` and `SEARCH_INDEXES`, writes `KIND`, `description` and the tokens
-  in the order the convention requires, links the index from its column, and
-  leaves nothing behind when a build fails, because the datasets stay unnamed
-  until the index is complete.
+  validity tokens, and, optionally, accompanying datasets, which the index
+  points to, with a reference to the index from its column. Only the content
+  differs from kind to kind. The new `h5col.indexbuilder` module splits the two.
+  A builder, a subclass of `IndexBuilder`, works out and stores the content of
+  one kind. h5col does everything else, for every kind alike: it checks the
+  names, creates `GENERATION` and `SEARCH_INDEXES`, writes `KIND`, `description`
+  and the tokens in the order the convention requires, links the index from its
+  column, and leaves nothing behind when a build fails, because the datasets
+  stay unnamed until the index is complete.
 
   H5Col's own `CHUNK_MINMAX`, `SORTED_ROWS` and `BITMAP` are now built this way.
   A layered specification registers a builder for each of its kinds with
-  `register_index_builder(prefix, builder)`, after `register_hep`. In a table
-  that follows the specification, `Table.add_search_index()` then builds indexes
-  of those kinds, with settings passed as `params`. Appends and truncations made
-  with `maintain_indexes=True` and `refresh_indexes()` keep them up to date,
-  `validate()` asks the builder to check them, and `Table.search_indexes` wraps
-  them in the builder's own `SearchIndex` subclass if defined.
+  `register_index_builder(prefix, builder)`, after `register_hep`. Each builder
+  method is handed an `IndexSite`, also exported as `h5col.IndexSite`. It says
+  where the index is and offers helpers for creating the index and its
+  accompanying datasets, linking them, and writing fixed-length strings without
+  cutting them short. `unregister_index_builder()` and
+  `registered_index_builders()` in `h5col.indexbuilder` undo and list
+  registrations.
+
+  In a table that follows the specification, `Table.add_search_index()` then
+  builds indexes of those kinds, with settings passed as `params`. Appends and
+  truncations made with `maintain_indexes=True`, and `refresh_indexes()`, keep
+  them up to date when the builder also implements `fits()` and `update()`; a
+  builder with only `compute()` and `create()` builds indexes that are then
+  left to go stale. `validate()` asks the builder to check them, and
+  `Table.search_indexes` wraps them in the builder's own `SearchIndex` subclass
+  if defined.
 
   New in `h5col.indexes`: `create_index()` builds an index of any kind,
   `index_builder()` finds the builder for a kind in a table,
   `accompanying_datasets()` lists what an index points at, and
   `mark_index_current()` and `link_index()` serve an implementation that puts
-  an index together without a builder.
+  an index together without a builder. `table_columns()` and
+  `list_column_groups()` list a table's columns of both shapes and its list
+  columns, and `validate_list_column_indexes()` checks the rule for indexes
+  over list columns on its own.
 
 - **An accompanying dataset is recognised through any object reference.** A
   dataset without `KIND` in `SEARCH_INDEXES` used to pass `validate()` only
@@ -156,6 +172,21 @@ to follow [Semantic Versioning](https://semver.org/).
   to a dataset elsewhere breaks rule 4, which `validate()` reports. Such a
   dataset is no longer rebuilt and given new tokens, which the check for
   leftover tokens, looking in `SEARCH_INDEXES` only, could not have seen.
+  `indexes.refresh_index()` refuses one with `SchemaError`.
+
+- **`indexes.create_chunk_minmax()`, `create_sorted_rows()` and
+  `create_bitmap()` refuse a column from another table.** They used to build
+  the index anyway and link it from that column, which left a reference from
+  one table into another table's `SEARCH_INDEXES`, something the convention
+  forbids. They now raise `SchemaError`.
+
+- **The name checks take a table group's layered names.**
+  `lists.validate_list_column_spec()` takes an optional second argument, the
+  group the column will go into, and then also refuses a name a layered
+  specification reserves there. `reserved.validate_column_name()` and
+  `reserved.validate_index_dataset_name()` take the same names as an optional
+  `layered` mapping. Called as in 0.5.0, all three check H5Col's own names
+  only.
 
 ### Fixed
 
@@ -175,22 +206,27 @@ to follow [Semantic Versioning](https://semver.org/).
 
 - **A column's fill value is no longer changed silently on the way into the
   file.** NumPy converts a value to the column's datatype without complaint, so
-  an `int8` column given a fill of 300 stored 44, an integer column given 1.7
-  stored 1, and a list stored only its first element. The fill marks a missing
-  row, so every genuine row holding the changed value then read back as
-  missing. `Table.create` and `add_column` now raise `FillValueError` for a fill
-  that cannot be stored exactly: an integer out of range or with a fraction, a
-  float that would overflow to infinity, an opaque value of the wrong width, or
-  anything that is not a single value. A float fill may still round to the
-  nearest value the column can hold, as a float always does.
+  an `int8` column given the NumPy integer `np.int64(300)` stored 44, an integer
+  column given 1.7 stored 1, and a list stored only its first element. The fill
+  marks a missing row, so every genuine row holding the changed value then read
+  back as missing. `Table.create` and `add_column` now raise `FillValueError`
+  for a fill that cannot be stored exactly: an integer out of range or with a
+  fraction, a float that would overflow to infinity, an opaque value of the
+  wrong width, or anything that is not a single value. A float fill may still
+  round to the nearest value the column can hold, as a float always does. A
+  plain Python integer out of range used to fail with NumPy's `OverflowError`,
+  and now raises `FillValueError` like the rest. A string such as `"5"` is no
+  longer accepted as the fill value of an integer column.
 
 - **A string fill value containing a NUL byte is refused.** HDF5 kept only the
   part before the NUL, so the stored fill no longer matched the same value
   written as a row. It now raises `FillValueError`.
 
-- **`attrs.read_uint64_attr` answers `None` for a non-scalar attribute**
-  instead of raising `TypeError`. A caller asking a possibly-malformed file for
-  its row count or generation wants to hear that it has not got one.
+- **Reading the row count of a file whose `NROWS` is an array raises
+  `ConformanceError`** instead of a bare `TypeError` from NumPy. An
+  array-valued `NROWS` or `GENERATION` is now treated as missing, so the
+  problem is reported in H5Col's own terms, and `h5col.attrs.read_uint64_attr`
+  answers `None` for one.
 
 - **A column spec's extra `attributes` now reach a categorical or a list
   column.** They were validated against the reserved names and then written
